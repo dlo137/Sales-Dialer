@@ -1,0 +1,217 @@
+import { and, desc, eq, sql } from "drizzle-orm";
+import { getDb } from "@/db";
+import { callAttempts, dialingSessions, leads, type DialingSession } from "@/db/schema";
+import {
+  countReadyNow,
+  countRemaining,
+  getNextEligibleLead,
+  getQueuePreview,
+  nextRetryAvailableAt,
+} from "@/lib/dialing/engine";
+import { decorate, type LeadRow } from "./leads";
+import { activeAttemptForLead } from "./calls";
+import { getSettings } from "./settings";
+
+/**
+ * Dialing sessions.
+ *
+ * SQLite is the source of truth for session state, so a browser refresh (or a
+ * closed laptop) resumes exactly where it left off: same session, same current
+ * lead, same attempt counts. Nothing about progress lives in React state.
+ */
+
+export function getSession(id: number): DialingSession | null {
+  return getDb().select().from(dialingSessions).where(eq(dialingSessions.id, id)).get() ?? null;
+}
+
+export function activeSession(listId: number): DialingSession | null {
+  return (
+    getDb()
+      .select()
+      .from(dialingSessions)
+      .where(and(eq(dialingSessions.listId, listId), sql`${dialingSessions.status} != 'ended'`))
+      .orderBy(desc(dialingSessions.id))
+      .limit(1)
+      .get() ?? null
+  );
+}
+
+/** Resume the list's open session, or start a new one. Never duplicates. */
+export function startOrResumeSession(listId: number, dialingMode?: string): DialingSession {
+  const db = getDb();
+  const now = Math.floor(Date.now() / 1000);
+  const existing = activeSession(listId);
+
+  if (existing) {
+    const updates: Record<string, unknown> = { status: "active", updatedAt: now };
+    if (dialingMode) updates.dialingMode = dialingMode;
+    return (
+      db
+        .update(dialingSessions)
+        .set(updates)
+        .where(eq(dialingSessions.id, existing.id))
+        .returning()
+        .get() ?? existing
+    );
+  }
+
+  const mode = dialingMode ?? getSettings().dialingMode;
+  return db
+    .insert(dialingSessions)
+    .values({
+      listId,
+      status: "active",
+      dialingMode: mode,
+      startedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning()
+    .get();
+}
+
+export function setSessionStatus(id: number, status: "active" | "paused" | "ended") {
+  const now = Math.floor(Date.now() / 1000);
+  const updates: Record<string, unknown> = { status, updatedAt: now };
+  if (status === "ended") {
+    updates.endedAt = now;
+    updates.currentLeadId = null;
+  }
+  return (
+    getDb().update(dialingSessions).set(updates).where(eq(dialingSessions.id, id)).returning().get() ??
+    null
+  );
+}
+
+export function setSessionMode(id: number, dialingMode: string) {
+  return (
+    getDb()
+      .update(dialingSessions)
+      .set({ dialingMode, updatedAt: Math.floor(Date.now() / 1000) })
+      .where(eq(dialingSessions.id, id))
+      .returning()
+      .get() ?? null
+  );
+}
+
+export function setCurrentLead(id: number, leadId: number | null) {
+  return (
+    getDb()
+      .update(dialingSessions)
+      .set({ currentLeadId: leadId, updatedAt: Math.floor(Date.now() / 1000) })
+      .where(eq(dialingSessions.id, id))
+      .returning()
+      .get() ?? null
+  );
+}
+
+/**
+ * Advance to the next lead.
+ *
+ * `advance` false is the recovery path: it keeps the current lead if that lead
+ * is still callable, which is what makes a refresh mid-call safe.
+ */
+export function moveToNextLead(sessionId: number, advance = true): LeadRow | null {
+  const session = getSession(sessionId);
+  if (!session) return null;
+
+  if (!advance && session.currentLeadId) {
+    const current = getDb().select().from(leads).where(eq(leads.id, session.currentLeadId)).get();
+    if (current) return decorate(current);
+  }
+
+  const next = getNextEligibleLead({
+    listId: session.listId,
+    excludeLeadId: advance ? session.currentLeadId : null,
+  });
+
+  setCurrentLead(sessionId, next?.id ?? null);
+  return next ? decorate(next) : null;
+}
+
+export type SessionStats = {
+  callsMade: number;
+  leadsCompleted: number;
+  reached: number;
+  noAnswers: number;
+  interested: number;
+  sales: number;
+  remaining: number;
+  readyNow: number;
+  averageDurationSeconds: number;
+  nextRetryAt: number | null;
+};
+
+export function sessionStats(sessionId: number): SessionStats {
+  const db = getDb();
+  const session = getSession(sessionId);
+  if (!session) {
+    return {
+      callsMade: 0,
+      leadsCompleted: 0,
+      reached: 0,
+      noAnswers: 0,
+      interested: 0,
+      sales: 0,
+      remaining: 0,
+      readyNow: 0,
+      averageDurationSeconds: 0,
+      nextRetryAt: null,
+    };
+  }
+
+  const row = db
+    .select({
+      callsMade: sql<number>`count(*)`,
+      reached: sql<number>`SUM(CASE WHEN ${callAttempts.outcome} IN ('answered','interested','follow_up','not_interested','sale','wrong_number','dnc') THEN 1 ELSE 0 END)`,
+      noAnswers: sql<number>`SUM(CASE WHEN ${callAttempts.outcome} IN ('no_answer','voicemail','busy') THEN 1 ELSE 0 END)`,
+      interested: sql<number>`SUM(CASE WHEN ${callAttempts.outcome} = 'interested' THEN 1 ELSE 0 END)`,
+      sales: sql<number>`SUM(CASE WHEN ${callAttempts.outcome} = 'sale' THEN 1 ELSE 0 END)`,
+      completed: sql<number>`COUNT(DISTINCT CASE WHEN ${callAttempts.outcome} IS NOT NULL THEN ${callAttempts.leadId} END)`,
+      // Average over connected calls only — including 0-second no-answers would
+      // make the number meaningless.
+      avgDuration: sql<number>`AVG(CASE WHEN ${callAttempts.durationSeconds} > 0 THEN ${callAttempts.durationSeconds} END)`,
+    })
+    .from(callAttempts)
+    .where(eq(callAttempts.sessionId, sessionId))
+    .get();
+
+  return {
+    callsMade: row?.callsMade ?? 0,
+    leadsCompleted: row?.completed ?? 0,
+    reached: row?.reached ?? 0,
+    noAnswers: row?.noAnswers ?? 0,
+    interested: row?.interested ?? 0,
+    sales: row?.sales ?? 0,
+    remaining: countRemaining(session.listId),
+    readyNow: countReadyNow(session.listId),
+    averageDurationSeconds: Math.round(row?.avgDuration ?? 0),
+    nextRetryAt: nextRetryAvailableAt(session.listId),
+  };
+}
+
+export function queuePreview(sessionId: number, limit = 12): LeadRow[] {
+  const session = getSession(sessionId);
+  if (!session) return [];
+  return getQueuePreview(session.listId, limit).map(decorate);
+}
+
+/** Everything the dialer screen needs, in one round trip. */
+export function sessionSnapshot(sessionId: number) {
+  const session = getSession(sessionId);
+  if (!session) return null;
+
+  const current = session.currentLeadId
+    ? getDb().select().from(leads).where(eq(leads.id, session.currentLeadId)).get()
+    : null;
+
+  const activeAttempt = current ? activeAttemptForLead(current.id) : null;
+
+  return {
+    session,
+    currentLead: current ? decorate(current) : null,
+    activeAttempt,
+    queue: queuePreview(sessionId),
+    stats: sessionStats(sessionId),
+  };
+}

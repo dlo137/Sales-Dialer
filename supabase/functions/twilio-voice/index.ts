@@ -1,0 +1,96 @@
+import { withSupabase } from "npm:@supabase/server@^1";
+
+/**
+ * The TwiML endpoint Twilio fetches when the mobile SDK starts a call.
+ *
+ * Flow: the app calls `voice.connect(token, { params: { To } })` -> Twilio
+ * receives the call from the device -> Twilio POSTs here -> this returns the
+ * TwiML that bridges the device to the destination number.
+ *
+ * This is the Voice Request URL of the TwiML App whose SID is baked into the
+ * access token, so it is only reachable in that flow. It is nonetheless
+ * unauthenticated (Twilio sends no Supabase credential), which is why it does
+ * nothing but echo back a `<Dial>` for a number it has validated: it holds no
+ * secrets, touches no database, and cannot itself place a call.
+ */
+
+/** E.164: a leading +, a non-zero country digit, then 7-14 more digits. */
+const E164 = /^\+[1-9]\d{7,14}$/;
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function twiml(body: string, status = 200): Response {
+  return new Response(`<?xml version="1.0" encoding="UTF-8"?>\n<Response>${body}</Response>`, {
+    status,
+    headers: { "content-type": "text/xml; charset=utf-8" },
+  });
+}
+
+/** Spoken rejection, so a misconfigured call fails audibly instead of silently. */
+function reject(message: string, status: number): Response {
+  return twiml(`<Say>${escapeXml(message)}</Say><Hangup/>`, status);
+}
+
+/**
+ * Pull the destination out of the request.
+ *
+ * The app sends its own `To` parameter, but Twilio also sends a standard `To`
+ * of its own for client-originated calls, and which one wins is not something
+ * to bet the dial path on. So every plausible key is considered and the first
+ * value that is actually a phone number is used.
+ */
+function findDestination(form: FormData): string | null {
+  for (const key of ["To", "to"]) {
+    const value = form.get(key);
+    if (typeof value === "string" && E164.test(value.trim())) return value.trim();
+  }
+  return null;
+}
+
+export default {
+  fetch: withSupabase(
+    // Twilio is the only caller and it carries no Supabase credential.
+    // `verify_jwt = false` in config.toml keeps the platform gate off to match.
+    { auth: "none", cors: "disabled" },
+    async (req: Request): Promise<Response> => {
+      if (req.method !== "POST") {
+        return reject("Method not allowed.", 405);
+      }
+
+      const callerId = Deno.env.get("TWILIO_CALLER_ID")?.trim();
+      if (!callerId || !E164.test(callerId)) {
+        console.error("twilio-voice: TWILIO_CALLER_ID is missing or not E.164");
+        return reject("This dialer is not configured.", 500);
+      }
+
+      let form: FormData;
+      try {
+        form = await req.formData();
+      } catch {
+        return reject("Malformed request.", 400);
+      }
+
+      const destination = findDestination(form);
+      if (!destination) {
+        // Logged without the raw value, which is a lead's phone number.
+        console.error("twilio-voice: no valid E.164 destination in request");
+        return reject("No valid destination number was supplied.", 400);
+      }
+
+      // `answerOnBridge` keeps the caller hearing real ringback until the
+      // destination actually answers, rather than Twilio answering immediately.
+      return twiml(
+        `<Dial answerOnBridge="true" callerId="${escapeXml(callerId)}">` +
+          `<Number>${escapeXml(destination)}</Number>` +
+          `</Dial>`,
+      );
+    },
+  ),
+};

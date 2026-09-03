@@ -1,0 +1,87 @@
+import { Stack } from "expo-router";
+import { StatusBar } from "expo-status-bar";
+import { useMigrations } from "drizzle-orm/expo-sqlite/migrator";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import migrations from "../../drizzle/migrations";
+import { getDb } from "@/db";
+import { initSettings } from "@/services/settings";
+import { colors, spacing } from "@/theme";
+
+/**
+ * Nothing renders until the on-device database exists.
+ *
+ * `useMigrations` runs the SQL bundled at build time, so a fresh install builds
+ * its own schema on first launch — there is no setup step and no server.
+ */
+export default function RootLayout() {
+  const { success, error } = useMigrations(getDb(), migrations);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (!success) return;
+    // Load stored settings once the tables exist, so phone parsing uses the
+    // configured region from the very first screen.
+    initSettings();
+    setReady(true);
+  }, [success]);
+
+  if (error) {
+    return (
+      <View style={s.center}>
+        <Text style={s.errorTitle}>Could not open the database</Text>
+        <Text style={s.errorBody}>{error.message}</Text>
+        <Text style={s.errorHint}>
+          Reinstalling the app from Expo Go will rebuild it from scratch.
+        </Text>
+      </View>
+    );
+  }
+
+  if (!ready) {
+    return (
+      <View style={s.center}>
+        <ActivityIndicator color={colors.primary} />
+        <Text style={s.loading}>Preparing your dialer…</Text>
+      </View>
+    );
+  }
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.background }}>
+      <StatusBar style="light" />
+      <Stack
+        screenOptions={{
+          headerStyle: { backgroundColor: colors.surface },
+          headerTintColor: colors.text,
+          headerTitleStyle: { fontWeight: "700", fontSize: 17 },
+          headerShadowVisible: false,
+          contentStyle: { backgroundColor: colors.background },
+        }}
+      >
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="list/[id]" options={{ title: "List" }} />
+        <Stack.Screen name="lead/[id]" options={{ title: "Lead" }} />
+        <Stack.Screen
+          name="dial/[sessionId]"
+          options={{ headerShown: false, animation: "slide_from_bottom", gestureEnabled: false }}
+        />
+      </Stack>
+    </GestureHandlerRootView>
+  );
+}
+
+const s = StyleSheet.create({
+  center: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.background,
+    padding: spacing.xl,
+  },
+  loading: { color: colors.textMuted, marginTop: spacing.md, fontSize: 14 },
+  errorTitle: { color: colors.danger, fontSize: 16, fontWeight: "700", textAlign: "center" },
+  errorBody: { color: colors.textMuted, fontSize: 13, marginTop: spacing.sm, textAlign: "center" },
+  errorHint: { color: colors.textFaint, fontSize: 12, marginTop: spacing.md, textAlign: "center" },
+});

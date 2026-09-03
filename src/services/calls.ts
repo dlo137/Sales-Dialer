@@ -1,0 +1,419 @@
+import { desc, eq, sql } from "drizzle-orm";
+import { getDb } from "@/db";
+import { callAttempts, leadNotes, leads, type CallAttempt } from "@/db/schema";
+import { getCallProvider, type CallStatusUpdate } from "@/lib/calling";
+import { assertDialable } from "@/lib/dialing/engine";
+import type { Outcome, Temperature } from "@/lib/dialing/outcomes";
+import { resolveAfterAttempt } from "@/lib/dialing/rules";
+import { getSettings } from "./settings";
+import { suppressPhone } from "./suppression";
+
+/**
+ * The call lifecycle.
+ *
+ * The flow is: record the attempt -> hand the number to a provider -> the user
+ * records what happened. Which provider carries the call is decided by the
+ * build (see `@/lib/calling`), and nothing in this file depends on the answer:
+ * the attempt rules, the counting and the rollbacks are identical either way.
+ *
+ * With the OS dialer nothing about the call can be observed, so `callState`
+ * only ever moves DIALING -> ENDED and the duration is measured from when the
+ * app was left to when the disposition is recorded. Twilio does report
+ * progress, and it lands in `providerStatus` / `answeredAt` — but it still does
+ * not close the attempt. Only `recordDisposition` does that, so a call that
+ * drops still waits for the user to say what happened.
+ *
+ * Attempt counting happens here, in one place, so the two-attempt rule holds
+ * exactly as it did on the server.
+ */
+
+export type CallError = { ok: false; code: string; message: string };
+export type CallStarted = { ok: true; attempt: CallAttempt; phone: string };
+
+/** The attempt currently out at the dialer, if any. */
+export function activeAttemptForLead(leadId: number): CallAttempt | null {
+  return (
+    getDb()
+      .select()
+      .from(callAttempts)
+      .where(sql`${callAttempts.leadId} = ${leadId} AND ${callAttempts.callState} = 'DIALING'`)
+      .orderBy(desc(callAttempts.id))
+      .limit(1)
+      .get() ?? null
+  );
+}
+
+export function anyActiveAttempt(): CallAttempt | null {
+  return (
+    getDb()
+      .select()
+      .from(callAttempts)
+      .where(eq(callAttempts.callState, "DIALING"))
+      .orderBy(desc(callAttempts.id))
+      .limit(1)
+      .get() ?? null
+  );
+}
+
+export function getAttempt(id: number): CallAttempt | null {
+  return getDb().select().from(callAttempts).where(eq(callAttempts.id, id)).get() ?? null;
+}
+
+/**
+ * How long the call actually lasted, when the provider was able to say.
+ *
+ * Twilio reports both ends of the call, so `answeredAt -> endedAt` is real talk
+ * time, and a call that ended without ever being answered — declined, busy,
+ * straight to voicemail rejection — lasted zero seconds no matter how long the
+ * user sat looking at the dialer.
+ *
+ * Returns null for the OS dialer, which reports neither, so that path keeps
+ * measuring the way it always has.
+ */
+function reportedDuration(attempt: CallAttempt): number | null {
+  if (attempt.endedAt === null) return null;
+  if (!attempt.answeredAt) return 0;
+  return Math.max(0, attempt.endedAt - attempt.answeredAt);
+}
+
+/**
+ * Fold a provider's progress report into the attempt row.
+ *
+ * Only ever writes the provider columns and the two timestamps — never
+ * `callState` or `outcome`, which stay the disposition's business.
+ *
+ * Called from native Twilio events, so it swallows its own errors: a failed
+ * write here is a lost status string, and must not become an unhandled
+ * rejection in the middle of a live call. Fields absent from the update are
+ * left alone, so a later event reporting no SID cannot erase one already
+ * captured.
+ */
+function applyCallStatus(attemptId: number, update: CallStatusUpdate): void {
+  const patch: Record<string, unknown> = {};
+
+  if (update.providerCallId) patch.providerCallId = update.providerCallId;
+  if (update.providerStatus) patch.providerStatus = update.providerStatus;
+  if (update.answeredAt !== undefined) patch.answeredAt = update.answeredAt;
+  if (update.endedAt !== undefined) patch.endedAt = update.endedAt;
+  if (update.errorMessage) patch.errorMessage = update.errorMessage;
+
+  if (Object.keys(patch).length === 0) return;
+
+  try {
+    getDb().update(callAttempts).set(patch).where(eq(callAttempts.id, attemptId)).run();
+  } catch {
+    // Status is a nicety; the attempt record itself is already correct.
+  }
+}
+
+/**
+ * Close attempts left DIALING that nothing can reach any more.
+ *
+ * An attempt stays DIALING until a disposition is recorded, and the dialer can
+ * only ever disposition the lead currently on screen. So anything still open
+ * for a *different* lead — the app was force-quit during a call, or the phone
+ * killed it in the background — is unreachable, and because `startCall` allows
+ * only one call at a time, a single orphan blocks every future call with
+ * "Another call is still open" and there is no way out from the UI.
+ *
+ * These are closed rather than cancelled: the dialer really was handed the
+ * number, so the attempt counted and stays on the lead's record. The outcome
+ * is left null because nobody ever said what happened.
+ *
+ * Pass the lead on screen as `keepLeadId` so its attempt survives and can
+ * still be dispositioned.
+ */
+export function reapAbandonedAttempts(keepLeadId?: number): number {
+  const db = getDb();
+  const open = db
+    .select()
+    .from(callAttempts)
+    .where(eq(callAttempts.callState, "DIALING"))
+    .all();
+
+  const stale = keepLeadId === undefined ? open : open.filter((a) => a.leadId !== keepLeadId);
+  if (stale.length === 0) return 0;
+
+  const now = Math.floor(Date.now() / 1000);
+  for (const attempt of stale) {
+    db.update(callAttempts)
+      .set({
+        callState: "ENDED",
+        endedAt: attempt.endedAt ?? now,
+        durationSeconds:
+          reportedDuration(attempt) ?? (attempt.startedAt ? Math.max(0, now - attempt.startedAt) : 0),
+      })
+      .where(eq(callAttempts.id, attempt.id))
+      .run();
+  }
+
+  return stale.length;
+}
+
+/**
+ * Begin an attempt and open the system dialer.
+ *
+ * Eligibility is re-checked here, immediately before the number is handed to
+ * the OS — the screen's idea of the queue is never the deciding vote.
+ */
+export async function startCall(params: {
+  leadId: number;
+  sessionId?: number;
+  line?: "primary" | "secondary";
+}): Promise<CallStarted | CallError> {
+  const db = getDb();
+  const { leadId, sessionId, line = "primary" } = params;
+
+  // Only one call may be out at a time; this is what makes a double-tap safe.
+  const existing = anyActiveAttempt();
+  if (existing) {
+    return existing.leadId === leadId
+      ? { ok: false, code: "already_active", message: "This call is already in progress" }
+      : { ok: false, code: "call_in_progress", message: "Another call is still open" };
+  }
+
+  const check = assertDialable(leadId, line);
+  if (!check.ok) {
+    return { ok: false, code: check.reason, message: check.message };
+  }
+
+  const { lead, phone } = check;
+  const now = Math.floor(Date.now() / 1000);
+  const attemptNumber = lead.attemptCount + 1;
+
+  // Asked before anything is written, so a provider that cannot dial at all
+  // costs the lead nothing — the guarantee `Linking.canOpenURL` used to give.
+  const provider = getCallProvider();
+  const ready = await provider.preflight(phone);
+  if (!ready.ok) {
+    return { ok: false, code: ready.code, message: ready.message };
+  }
+
+  const attempt = db
+    .insert(callAttempts)
+    .values({
+      leadId,
+      listId: lead.listId,
+      sessionId: sessionId ?? null,
+      attemptNumber,
+      provider: provider.name,
+      phoneNumber: phone,
+      callState: "DIALING",
+      startedAt: now,
+      createdAt: now,
+    })
+    .returning()
+    .get();
+
+  const placed = await provider.placeCall({
+    phone,
+    onStatus: (update) => applyCallStatus(attempt.id, update),
+  });
+
+  if (!placed.ok) {
+    // The call never started, so this must not consume one of the two attempts.
+    db.delete(callAttempts).where(eq(callAttempts.id, attempt.id)).run();
+    return { ok: false, code: placed.code, message: placed.message };
+  }
+
+  // The attempt only counts once the provider has actually taken the number.
+  db.update(leads)
+    .set({ attemptCount: attemptNumber, lastCallAt: now, updatedAt: now })
+    .where(eq(leads.id, leadId))
+    .run();
+
+  // Twilio can already know the call SID and state here; the OS dialer knows
+  // neither, and reports nothing.
+  applyCallStatus(attempt.id, {
+    providerCallId: placed.providerCallId,
+    providerStatus: placed.providerStatus,
+  });
+
+  return { ok: true, attempt: getAttempt(attempt.id) ?? attempt, phone };
+}
+
+/**
+ * Dial the same lead again after coming back from the phone app.
+ *
+ * The user hung up and wants another try, but the first attempt is still open
+ * because they never recorded an outcome. It is closed here with `outcome`
+ * left null — a dial that was placed and never dispositioned — and a fresh
+ * attempt is opened through `startCall`, so a redial consumes an attempt
+ * exactly like the first dial did.
+ *
+ * Screens must route redials through here rather than opening `tel:`
+ * themselves; that shortcut leaves `attemptCount` untouched and quietly
+ * sidesteps the max-attempts rule.
+ */
+export async function redialCall(params: {
+  leadId: number;
+  sessionId?: number;
+  line?: "primary" | "secondary";
+}): Promise<CallStarted | CallError> {
+  const db = getDb();
+  const { leadId, line = "primary" } = params;
+
+  const live = activeAttemptForLead(leadId);
+  if (!live) return startCall(params);
+
+  // Check eligibility before closing anything. Closing first would strand the
+  // user with an attempt they can no longer record an outcome for whenever the
+  // redial is refused — on the last attempt, that is every time.
+  const check = assertDialable(leadId, line);
+  if (!check.ok) {
+    return { ok: false, code: check.reason, message: check.message };
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  db.update(callAttempts)
+    .set({
+      callState: "ENDED",
+      endedAt: live.endedAt ?? now,
+      durationSeconds:
+        reportedDuration(live) ?? (live.startedAt ? Math.max(0, now - live.startedAt) : 0),
+    })
+    .where(eq(callAttempts.id, live.id))
+    .run();
+
+  // With Twilio the previous call is still up and still holding the audio
+  // session; dialing over it would leave two live calls. A no-op for the OS
+  // dialer, which never held the call in the first place.
+  await getCallProvider().endCall();
+
+  return startCall(params);
+}
+
+export type DispositionInput = {
+  attemptId: number;
+  outcome: Outcome;
+  note?: string;
+  temperature?: Temperature;
+  followUpAt?: number | null;
+  followUpNote?: string;
+  /** Seconds spent on the call, measured by the app while it was backgrounded. */
+  durationSeconds?: number;
+};
+
+/**
+ * Record what happened and let the rules decide the lead's fate.
+ *
+ * This is the only place a lead's post-call status and `next_attempt_at` are
+ * written, so the two-attempt rule cannot be sidestepped from a screen.
+ */
+export function recordDisposition(input: DispositionInput): { attempt: CallAttempt } | null {
+  const db = getDb();
+  const attempt = getAttempt(input.attemptId);
+  if (!attempt) return null;
+
+  // Saying what happened ends the call. With `tel:` the user had already hung
+  // up in the phone app before they got back here, so this is a no-op; with
+  // Twilio the call is still live in-app and would otherwise keep running as
+  // the dialer moves to the next lead. Deliberately not awaited, so recording
+  // an outcome stays synchronous for the screen.
+  void getCallProvider().endCall();
+
+  const lead = db.select().from(leads).where(eq(leads.id, attempt.leadId)).get();
+  if (!lead) return null;
+
+  const { maxAttempts, retryDelay } = getSettings();
+  const now = Math.floor(Date.now() / 1000);
+
+  const resolution = resolveAfterAttempt({
+    outcome: input.outcome,
+    attemptCount: lead.attemptCount,
+    maxAttempts,
+    retryDelaySeconds: retryDelay,
+    nowSeconds: now,
+  });
+
+  // The provider's own timestamps win over the screen's stopwatch: that
+  // stopwatch measures how long the dialer was open, which with Twilio is not
+  // the same as how long the call ran.
+  const duration =
+    reportedDuration(attempt) ??
+    input.durationSeconds ??
+    (attempt.startedAt ? Math.max(0, now - attempt.startedAt) : 0);
+
+  const updatedAttempt =
+    db
+      .update(callAttempts)
+      .set({
+        outcome: input.outcome,
+        callState: "ENDED",
+        // Keep the moment the call really ended when the provider recorded it;
+        // `now` is when the user got around to saying what happened.
+        endedAt: attempt.endedAt ?? now,
+        durationSeconds: duration,
+      })
+      .where(eq(callAttempts.id, attempt.id))
+      .returning()
+      .get() ?? attempt;
+
+  const leadUpdates: Record<string, unknown> = {
+    status: resolution.status,
+    lastOutcome: input.outcome,
+    lastCallAt: now,
+    nextAttemptAt: resolution.nextAttemptAt,
+    updatedAt: now,
+  };
+
+  if (input.temperature) leadUpdates.temperature = input.temperature;
+  if (input.followUpAt !== undefined) leadUpdates.followUpAt = input.followUpAt;
+  if (input.followUpNote !== undefined) leadUpdates.followUpNote = input.followUpNote || null;
+
+  if (resolution.suppress) {
+    leadUpdates.isDnc = true;
+    leadUpdates.nextAttemptAt = null;
+  }
+
+  db.update(leads).set(leadUpdates).where(eq(leads.id, lead.id)).run();
+
+  // Do Not Call blocks the number everywhere, forever.
+  if (resolution.suppress && lead.phonePrimary) {
+    suppressPhone(lead.phonePrimary, "Marked Do Not Call during a call");
+  }
+
+  if (input.note?.trim()) {
+    db.insert(leadNotes)
+      .values({
+        leadId: lead.id,
+        callAttemptId: attempt.id,
+        body: input.note.trim(),
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+  }
+
+  return { attempt: updatedAttempt };
+}
+
+/**
+ * Abandon an attempt without recording an outcome — used when the user backs
+ * out of the dialer without calling. The attempt row and the incremented count
+ * are both rolled back, so a mis-tap does not burn an attempt.
+ */
+export function cancelAttempt(attemptId: number): boolean {
+  const db = getDb();
+  const attempt = getAttempt(attemptId);
+  if (!attempt || attempt.callState !== "DIALING" || attempt.outcome) return false;
+
+  // Backing out of a mis-tap has to hang up the Twilio call too, or the audio
+  // outlives the attempt row that was just deleted.
+  void getCallProvider().endCall();
+
+  const lead = db.select().from(leads).where(eq(leads.id, attempt.leadId)).get();
+  db.delete(callAttempts).where(eq(callAttempts.id, attempt.id)).run();
+
+  if (lead && lead.attemptCount === attempt.attemptNumber) {
+    db.update(leads)
+      .set({
+        attemptCount: Math.max(0, lead.attemptCount - 1),
+        updatedAt: Math.floor(Date.now() / 1000),
+      })
+      .where(eq(leads.id, lead.id))
+      .run();
+  }
+
+  return true;
+}

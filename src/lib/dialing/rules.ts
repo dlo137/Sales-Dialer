@@ -1,0 +1,190 @@
+import { isTerminalStatus, outcomeDefinition, type Outcome } from "./outcomes";
+
+/**
+ * Pure attempt/retry rules — no database, no React, no network.
+ *
+ * These functions are the single source of truth for "may we dial this lead?".
+ * The queue query and the pre-dial safety check both mirror them, and the test
+ * suite pins the behaviour described in the spec:
+ *
+ *   0 attempts                  -> eligible
+ *   attempt 1 + no answer/busy  -> eligible for exactly one retry
+ *   attempt 2                   -> never dialed again automatically
+ *   answered / DNC / sale / ... -> never dialed again automatically
+ */
+
+export type EligibilityInput = {
+  attemptCount: number;
+  status: string;
+  lastOutcome?: string | null;
+  isDnc?: boolean | null;
+  isArchived?: boolean | null;
+  /** Canonical E.164 number, or null when the import could not normalize it. */
+  phoneE164?: string | null;
+  /** True when the number appears in the global suppression list. */
+  isSuppressed?: boolean;
+  nextAttemptAt?: number | null;
+};
+
+export type EligibilityResult = {
+  eligible: boolean;
+  /** Stable machine-readable reason, useful for the UI and for tests. */
+  reason:
+    | "eligible"
+    | "archived"
+    | "dnc"
+    | "suppressed"
+    | "invalid_phone"
+    | "max_attempts"
+    | "terminal_status"
+    | "outcome_not_retryable"
+    | "scheduled_later";
+  message?: string;
+};
+
+export const DEFAULT_MAX_ATTEMPTS = 2;
+
+/**
+ * Can this lead be dialed right now?
+ *
+ * `nowSeconds` is injected so the scheduling rule is testable without clock
+ * games.
+ */
+export function checkEligibility(
+  lead: EligibilityInput,
+  maxAttempts: number = DEFAULT_MAX_ATTEMPTS,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): EligibilityResult {
+  if (lead.isArchived) {
+    return { eligible: false, reason: "archived", message: "Lead is archived" };
+  }
+  if (lead.isDnc) {
+    return { eligible: false, reason: "dnc", message: "Lead is marked Do Not Call" };
+  }
+  if (lead.isSuppressed) {
+    return {
+      eligible: false,
+      reason: "suppressed",
+      message: "Number is on the suppression list",
+    };
+  }
+  if (!lead.phoneE164) {
+    return { eligible: false, reason: "invalid_phone", message: "No valid phone number" };
+  }
+  if (isTerminalStatus(lead.status)) {
+    return {
+      eligible: false,
+      reason: lead.status === "max_attempts" ? "max_attempts" : "terminal_status",
+      message: `Lead is ${lead.status.replace(/_/g, " ")}`,
+    };
+  }
+  if (lead.attemptCount >= maxAttempts) {
+    return {
+      eligible: false,
+      reason: "max_attempts",
+      message: `Reached the ${maxAttempts}-attempt limit`,
+    };
+  }
+  // A previous attempt whose outcome closes the lead out (answered, sale, ...)
+  // blocks retries even if the status column somehow lags behind.
+  if (lead.lastOutcome) {
+    const def = outcomeDefinition(lead.lastOutcome as Outcome);
+    if (def && !def.retryable) {
+      return {
+        eligible: false,
+        reason: "outcome_not_retryable",
+        message: `Last outcome was ${def.label}`,
+      };
+    }
+  }
+  if (lead.nextAttemptAt && lead.nextAttemptAt > nowSeconds) {
+    return {
+      eligible: false,
+      reason: "scheduled_later",
+      message: "Retry is scheduled for later",
+    };
+  }
+  return { eligible: true, reason: "eligible" };
+}
+
+/** Convenience boolean wrapper around {@link checkEligibility}. */
+export function isEligible(
+  lead: EligibilityInput,
+  maxAttempts: number = DEFAULT_MAX_ATTEMPTS,
+  nowSeconds?: number,
+): boolean {
+  return checkEligibility(lead, maxAttempts, nowSeconds).eligible;
+}
+
+/**
+ * After an attempt finishes with `outcome`, should the lead come back around
+ * for another automatic call?
+ *
+ * `attemptCount` is the count *including* the attempt that just finished.
+ */
+export function shouldRetryLead(
+  outcome: Outcome,
+  attemptCount: number,
+  maxAttempts: number = DEFAULT_MAX_ATTEMPTS,
+): boolean {
+  const def = outcomeDefinition(outcome);
+  if (!def || !def.retryable) return false;
+  return attemptCount < maxAttempts;
+}
+
+/**
+ * When the next attempt may happen. Pushing it out by `retryDelaySeconds` is
+ * what stops the queue from calling the same person twice in a row: every other
+ * first-attempt lead gets dialed before this one comes back.
+ */
+export function scheduleRetry(
+  retryDelaySeconds: number,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): number {
+  return nowSeconds + Math.max(0, retryDelaySeconds);
+}
+
+export type ResolutionInput = {
+  outcome: Outcome;
+  attemptCount: number;
+  maxAttempts?: number;
+  retryDelaySeconds?: number;
+  nowSeconds?: number;
+};
+
+export type Resolution = {
+  status: string;
+  retry: boolean;
+  nextAttemptAt: number | null;
+  /** Number should be added to the global suppression list. */
+  suppress: boolean;
+  requiresFollowUp: boolean;
+};
+
+/**
+ * The full "what happens to this lead now" decision, derived from the outcome
+ * table plus the attempt budget. Services call this instead of re-deriving
+ * status transitions.
+ */
+export function resolveAfterAttempt({
+  outcome,
+  attemptCount,
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
+  retryDelaySeconds = 300,
+  nowSeconds = Math.floor(Date.now() / 1000),
+}: ResolutionInput): Resolution {
+  const def = outcomeDefinition(outcome);
+  const retry = shouldRetryLead(outcome, attemptCount, maxAttempts);
+
+  // A retryable outcome that has run out of attempts parks the lead at
+  // max_attempts, which is terminal — this is the guard against attempt #3.
+  const status = retry ? def.status : def.retryable ? "max_attempts" : def.status;
+
+  return {
+    status,
+    retry,
+    nextAttemptAt: retry ? scheduleRetry(retryDelaySeconds, nowSeconds) : null,
+    suppress: Boolean(def.suppress),
+    requiresFollowUp: Boolean(def.requiresFollowUp),
+  };
+}

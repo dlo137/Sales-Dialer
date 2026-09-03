@@ -1,0 +1,70 @@
+# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+*.pem
+
+# local env files
+# `.env` holds the Twilio server secrets as well as the client values, so this
+# rule is what keeps them out of the repo. No leading slash, so it matches at
+# any depth.
+.env
+.env.*
+!.env.example
+
+# local sqlite databases / drizzle scratch
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# test output
+coverage/
+
+# editors
+.vscode/
+.idea/
+*.swp
+
+# local agent settings (may contain machine paths / tokens)
+.claude/settings.local.json
+
+# logs
+*.log
+
+# typescript
+*.tsbuildinfo
+
+example
+
+# generated native folders
+/ios
+/android

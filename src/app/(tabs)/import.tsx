@@ -1,0 +1,569 @@
+import { Ionicons } from "@expo/vector-icons";
+import * as DocumentPicker from "expo-document-picker";
+import { File } from "expo-file-system";
+import * as ImagePicker from "expo-image-picker";
+import { router } from "expo-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  Badge,
+  Body,
+  Button,
+  Card,
+  Divider,
+  EmptyState,
+  Input,
+  Label,
+  SectionHeader,
+  Stat,
+  Title,
+} from "@/components/ui";
+import { analyzeRows, summarize, type AnalyzedRow } from "@/lib/imports/analyze";
+import {
+  applyMapping,
+  detectMapping,
+  FIELD_LABELS,
+  LEAD_FIELDS,
+  type ColumnMapping,
+  type LeadField,
+} from "@/lib/imports/mapping";
+import {
+  assertSupportedSpreadsheet,
+  extensionOf,
+  ImportParseError,
+  isImage,
+  parseCsvText,
+  parseXlsxBytes,
+  type ParsedSheet,
+} from "@/lib/imports/spreadsheet";
+import { EMPTY_IMPORT_ROW, type DuplicateStrategy, type ImportRowInput } from "@/lib/imports/types";
+import { useQuery } from "@/lib/use-query";
+import { commitImport } from "@/services/imports";
+import { phoneIndexForList } from "@/services/leads";
+import { listsWithStats } from "@/services/lists";
+import { extractLeadsFromImage, isOcrConfigured, OcrFailedError, OcrUnavailableError } from "@/services/ocr";
+import { getSuppressedSet } from "@/services/suppression";
+import { colors, radius, spacing } from "@/theme";
+
+/**
+ * Import: pick a file or photograph a lead sheet, correct the mapping, edit the
+ * preview, then commit. Nothing reaches the database until the last step, and
+ * every rejected row is shown with its reason.
+ */
+
+type Source =
+  | { kind: "spreadsheet"; filename: string; sheet: ParsedSheet }
+  | { kind: "image"; filename: string };
+
+const STATUS_META: Record<AnalyzedRow["status"], { label: string; color: string }> = {
+  valid: { label: "Ready", color: colors.success },
+  invalid: { label: "Invalid", color: colors.danger },
+  duplicate: { label: "Duplicate", color: colors.warning },
+  suppressed: { label: "Blocked", color: colors.danger },
+};
+
+export default function ImportScreen() {
+  const insets = useSafeAreaInsets();
+  const { data: lists } = useQuery(() => listsWithStats());
+
+  const [busy, setBusy] = useState<string | null>(null);
+  const [source, setSource] = useState<Source | null>(null);
+  const [mapping, setMapping] = useState<ColumnMapping>({});
+  const [rows, setRows] = useState<ImportRowInput[]>([]);
+  const [ocrReady, setOcrReady] = useState(false);
+
+  const [targetListId, setTargetListId] = useState<number | null>(null);
+  const [newListName, setNewListName] = useState("");
+  const [strategy, setStrategy] = useState<DuplicateStrategy>("skip");
+
+  useEffect(() => {
+    void isOcrConfigured().then(setOcrReady);
+  }, []);
+
+  /* ------------------------------------------------------------ analysis -- */
+
+  const analysis = useMemo(() => {
+    if (rows.length === 0) return null;
+    const analyzed = analyzeRows(rows, {
+      existingPhones: targetListId ? phoneIndexForList(targetListId) : new Map(),
+      suppressedPhones: getSuppressedSet(),
+    });
+    return { rows: analyzed, summary: summarize(analyzed) };
+  }, [rows, targetListId]);
+
+  /* ---------------------------------------------------------- file pick -- */
+
+  const pickSpreadsheet = useCallback(async () => {
+    const result = await DocumentPicker.getDocumentAsync({
+      type: ["text/csv", "text/comma-separated-values", "text/plain", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "*/*"],
+      copyToCacheDirectory: true,
+    });
+    if (result.canceled || !result.assets?.[0]) return;
+
+    const asset = result.assets[0];
+    setBusy("Reading file…");
+    try {
+      assertSupportedSpreadsheet(asset.name);
+      const file = new File(asset.uri);
+      const ext = extensionOf(asset.name);
+
+      const sheet =
+        ext === ".xlsx" || ext === ".xlsm"
+          ? await parseXlsxBytes(await file.bytes())
+          : parseCsvText(await file.text());
+
+      const detected = detectMapping(sheet.headers);
+      setSource({ kind: "spreadsheet", filename: asset.name, sheet });
+      setMapping(detected);
+      setRows(applyMapping(sheet.rows, detected));
+      if (!newListName) setNewListName(asset.name.replace(/\.[^.]+$/, "").slice(0, 60));
+
+      if (!Object.values(detected).includes("phonePrimary")) {
+        Alert.alert("No phone column found", "Pick the column that holds the phone number below.");
+      }
+    } catch (error) {
+      const message =
+        error instanceof ImportParseError ? error.message : "Could not read that file.";
+      Alert.alert("Import failed", message);
+    } finally {
+      setBusy(null);
+    }
+  }, [newListName]);
+
+  const pickImage = useCallback(
+    async (from: "camera" | "library") => {
+      if (!ocrReady) {
+        Alert.alert(
+          "Image extraction is not configured",
+          "Add a Claude API key in Settings to read leads from photos. Spreadsheet importing works without it.",
+        );
+        return;
+      }
+
+      const permission =
+        from === "camera"
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert("Permission needed", `Allow ${from} access to import from a picture.`);
+        return;
+      }
+
+      const result =
+        from === "camera"
+          ? await ImagePicker.launchCameraAsync({ base64: true, quality: 0.7 })
+          : await ImagePicker.launchImageLibraryAsync({ base64: true, quality: 0.7 });
+
+      if (result.canceled || !result.assets?.[0]?.base64) return;
+      const asset = result.assets[0];
+
+      setBusy("Reading the picture…");
+      try {
+        const extracted = await extractLeadsFromImage(
+          asset.base64!,
+          asset.mimeType ?? "image/jpeg",
+        );
+        setSource({ kind: "image", filename: asset.fileName ?? "photo" });
+        setMapping({});
+        setRows(extracted.rows.length > 0 ? extracted.rows : [{ ...EMPTY_IMPORT_ROW }]);
+        if (!newListName) setNewListName("Photographed leads");
+        if (extracted.warnings.length) {
+          Alert.alert("Check before importing", extracted.warnings.join("\n\n"));
+        }
+      } catch (error) {
+        const message =
+          error instanceof OcrUnavailableError || error instanceof OcrFailedError
+            ? error.message
+            : "Could not read that picture.";
+        Alert.alert("Extraction failed", message);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [ocrReady, newListName],
+  );
+
+  /* --------------------------------------------------------- edit rows --- */
+
+  function remap(header: string, field: LeadField | "") {
+    if (!source || source.kind !== "spreadsheet") return;
+    const next: ColumnMapping = { ...mapping, [header]: field };
+    // A field belongs to one column only, so clear any previous holder.
+    if (field) {
+      for (const key of Object.keys(next)) {
+        if (key !== header && next[key] === field) next[key] = "";
+      }
+    }
+    setMapping(next);
+    setRows(applyMapping(source.sheet.rows, next));
+  }
+
+  function editRow(index: number, field: keyof ImportRowInput, value: string) {
+    setRows((current) => current.map((row, i) => (i === index ? { ...row, [field]: value } : row)));
+  }
+
+  function removeRow(index: number) {
+    setRows((current) => current.filter((_, i) => i !== index));
+  }
+
+  function reset() {
+    setSource(null);
+    setRows([]);
+    setMapping({});
+  }
+
+  /* ------------------------------------------------------------ commit --- */
+
+  const importable =
+    (analysis?.summary.valid ?? 0) +
+    (strategy !== "skip" ? (analysis?.summary.duplicates ?? 0) : 0);
+
+  function commit() {
+    if (!targetListId && !newListName.trim()) {
+      Alert.alert("Name the list", "Give the new list a name, or choose an existing one.");
+      return;
+    }
+
+    const result = commitImport({
+      listId: targetListId ?? undefined,
+      newListName: targetListId ? undefined : newListName.trim(),
+      sourceType: source?.kind === "image" ? "image" : extensionOf(source?.filename ?? "") === ".csv" ? "csv" : "xlsx",
+      originalFilename: source?.filename,
+      duplicateStrategy: strategy,
+      rows,
+    });
+
+    const parts = [`${result.imported} imported`];
+    if (result.updated) parts.push(`${result.updated} updated`);
+    if (result.skipped) parts.push(`${result.skipped} skipped`);
+
+    reset();
+
+    // Both paths leave this screen: the rows are in the database now, so there
+    // is nothing here left to act on. "Done" lands on Lists, where the import
+    // actually shows up — `useQuery` re-reads on focus, so it is already
+    // current by the time the screen appears.
+    Alert.alert("Import complete", parts.join(" · "), [
+      { text: "Open list", onPress: () => router.push(`/list/${result.listId}`) },
+      { text: "Done", style: "cancel", onPress: () => router.navigate("/") },
+    ]);
+  }
+
+  /* ------------------------------------------------------------ render --- */
+
+  if (busy) {
+    return (
+      <View style={s.center}>
+        <ActivityIndicator color={colors.primary} />
+        <Body muted style={{ marginTop: spacing.md }}>
+          {busy}
+        </Body>
+      </View>
+    );
+  }
+
+  if (!source) {
+    return (
+      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
+        <Card style={{ padding: spacing.lg }}>
+          <Title style={{ fontSize: 17 }}>Add leads</Title>
+          <Body muted style={{ fontSize: 13, marginTop: 4 }}>
+            Everything is reviewed and editable before it is saved.
+          </Body>
+
+          <View style={{ gap: spacing.sm, marginTop: spacing.lg }}>
+            <Button label="Choose a spreadsheet" icon="document-text" onPress={pickSpreadsheet} fullWidth />
+            <Button
+              label="Photograph a lead sheet"
+              icon="camera"
+              variant="secondary"
+              onPress={() => void pickImage("camera")}
+              fullWidth
+            />
+            <Button
+              label="Pick a screenshot"
+              icon="images"
+              variant="secondary"
+              onPress={() => void pickImage("library")}
+              fullWidth
+            />
+          </View>
+
+          <Divider style={{ marginVertical: spacing.lg }} />
+
+          <View style={{ gap: spacing.sm }}>
+            <View style={s.capabilityRow}>
+              <Ionicons name="checkmark-circle" size={15} color={colors.success} />
+              <Body muted style={{ fontSize: 12, flex: 1 }}>
+                CSV and XLSX always work — no setup.
+              </Body>
+            </View>
+            <View style={s.capabilityRow}>
+              <Ionicons
+                name={ocrReady ? "checkmark-circle" : "alert-circle"}
+                size={15}
+                color={ocrReady ? colors.success : colors.warning}
+              />
+              <Body muted style={{ fontSize: 12, flex: 1 }}>
+                {ocrReady
+                  ? "Picture import is ready."
+                  : "Picture import needs a Claude API key — add one in Settings."}
+              </Body>
+            </View>
+          </View>
+        </Card>
+      </ScrollView>
+    );
+  }
+
+  return (
+    <ScrollView
+      contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}
+      keyboardShouldPersistTaps="handled"
+    >
+      {/* File + destination */}
+      <Card style={{ padding: spacing.md }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
+          <Ionicons
+            name={source.kind === "image" ? "image" : "document-text"}
+            size={18}
+            color={colors.textMuted}
+          />
+          <View style={{ flex: 1 }}>
+            <Body style={{ fontSize: 14, fontWeight: "600" }} numberOfLines={1}>
+              {source.filename}
+            </Body>
+            <Body faint style={{ fontSize: 11 }}>
+              {rows.length} rows
+              {source.kind === "spreadsheet" && source.sheet.sheetName
+                ? ` · ${source.sheet.sheetName}`
+                : ""}
+            </Body>
+          </View>
+          <Pressable onPress={reset} hitSlop={10}>
+            <Ionicons name="close-circle" size={20} color={colors.textFaint} />
+          </Pressable>
+        </View>
+
+        <Divider style={{ marginVertical: spacing.md }} />
+
+        <Label>Import into</Label>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: spacing.xs }}>
+          <View style={{ flexDirection: "row", gap: spacing.sm }}>
+            <Chip label="New list" active={targetListId === null} onPress={() => setTargetListId(null)} />
+            {lists.map((list) => (
+              <Chip
+                key={list.id}
+                label={list.name}
+                active={targetListId === list.id}
+                onPress={() => setTargetListId(list.id)}
+              />
+            ))}
+          </View>
+        </ScrollView>
+
+        {targetListId === null ? (
+          <Input
+            value={newListName}
+            onChangeText={setNewListName}
+            placeholder="New list name"
+            style={{ marginTop: spacing.sm }}
+          />
+        ) : null}
+
+        <Label style={{ marginTop: spacing.md }}>Duplicates</Label>
+        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.xs }}>
+          <Chip label="Skip" active={strategy === "skip"} onPress={() => setStrategy("skip")} />
+          <Chip label="Import anyway" active={strategy === "import"} onPress={() => setStrategy("import")} />
+          <Chip label="Update existing" active={strategy === "update"} onPress={() => setStrategy("update")} />
+        </View>
+      </Card>
+
+      {/* Column mapping */}
+      {source.kind === "spreadsheet" ? (
+        <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
+          <SectionHeader>Column mapping</SectionHeader>
+          <Body muted style={{ fontSize: 12, marginBottom: spacing.sm }}>
+            Detected automatically — tap any column to change it.
+          </Body>
+
+          {source.sheet.headers.map((header) => (
+            <View key={header} style={s.mapRow}>
+              <Body style={{ flex: 1, fontSize: 13 }} numberOfLines={1}>
+                {header}
+              </Body>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1.4 }}>
+                <View style={{ flexDirection: "row", gap: 6 }}>
+                  <Chip small label="Ignore" active={!mapping[header]} onPress={() => remap(header, "")} />
+                  {LEAD_FIELDS.map((field) => (
+                    <Chip
+                      key={field}
+                      small
+                      label={FIELD_LABELS[field]}
+                      active={mapping[header] === field}
+                      onPress={() => remap(header, field)}
+                    />
+                  ))}
+                </View>
+              </ScrollView>
+            </View>
+          ))}
+        </Card>
+      ) : null}
+
+      {/* Summary */}
+      {analysis ? (
+        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.md }}>
+          <Stat label="Rows" value={analysis.summary.rowsDetected} />
+          <Stat label="Valid" value={analysis.summary.valid} tone="success" />
+          <Stat
+            label="Issues"
+            value={analysis.summary.invalid + analysis.summary.suppressed}
+            tone={analysis.summary.invalid + analysis.summary.suppressed ? "danger" : undefined}
+          />
+          <Stat
+            label="Dupes"
+            value={analysis.summary.duplicates}
+            tone={analysis.summary.duplicates ? "warning" : undefined}
+          />
+        </View>
+      ) : null}
+
+      {/* Commit
+        *
+        * Sits above the preview rather than after it: a real import runs to
+        * hundreds of rows, and burying the button under all of them meant
+        * scrolling the whole file to finish. The summary counts directly above
+        * are what the decision actually rests on — the preview below is for
+        * correcting rows, which is optional.
+        */}
+      <Button
+        label={`Import ${importable} lead${importable === 1 ? "" : "s"}`}
+        icon="download"
+        onPress={commit}
+        disabled={importable === 0}
+        size="lg"
+        fullWidth
+        style={{ marginTop: spacing.md }}
+      />
+      {analysis && analysis.summary.suppressed > 0 ? (
+        <Body faint style={{ fontSize: 12, marginTop: spacing.sm, textAlign: "center" }}>
+          {analysis.summary.suppressed} number(s) are on your Do Not Call list and will never be
+          imported.
+        </Body>
+      ) : null}
+
+      {/* Editable preview */}
+      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
+        <SectionHeader
+          right={
+            <Pressable onPress={() => setRows((r) => [...r, { ...EMPTY_IMPORT_ROW }])} hitSlop={10}>
+              <Ionicons name="add" size={20} color={colors.primary} />
+            </Pressable>
+          }
+        >
+          Review and correct
+        </SectionHeader>
+
+        {rows.map((row, index) => {
+          const analyzed = analysis?.rows[index];
+          const meta = analyzed ? STATUS_META[analyzed.status] : null;
+
+          return (
+            <View key={index} style={s.previewRow}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
+                {meta ? <Badge label={meta.label} fg={meta.color} bg={colors.surfaceMuted} /> : null}
+                <Body faint style={{ fontSize: 11, flex: 1 }} numberOfLines={1}>
+                  {analyzed?.message ?? analyzed?.phoneE164 ?? ""}
+                </Body>
+                <Pressable onPress={() => removeRow(index)} hitSlop={10}>
+                  <Ionicons name="trash-outline" size={15} color={colors.textFaint} />
+                </Pressable>
+              </View>
+
+              <Input
+                value={row.fullName}
+                onChangeText={(v) => editRow(index, "fullName", v)}
+                placeholder="Name"
+                style={s.previewInput}
+              />
+              <Input
+                value={row.phonePrimary}
+                onChangeText={(v) => editRow(index, "phonePrimary", v)}
+                placeholder="Phone"
+                keyboardType="phone-pad"
+                style={s.previewInput}
+              />
+              <Input
+                value={row.company}
+                onChangeText={(v) => editRow(index, "company", v)}
+                placeholder="Company"
+                style={s.previewInput}
+              />
+            </View>
+          );
+        })}
+
+        {rows.length === 0 ? (
+          <EmptyState title="No rows left" description="Add one, or start over with another file." />
+        ) : null}
+      </Card>
+    </ScrollView>
+  );
+}
+
+function Chip({
+  label,
+  active,
+  onPress,
+  small,
+}: {
+  label: string;
+  active: boolean;
+  onPress: () => void;
+  small?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={[
+        s.chip,
+        small && { paddingHorizontal: 8, paddingVertical: 4 },
+        active && { backgroundColor: colors.primary, borderColor: "transparent" },
+      ]}
+    >
+      <Body
+        style={{
+          fontSize: small ? 11 : 13,
+          fontWeight: "600",
+          color: active ? colors.onPrimary : colors.textMuted,
+        }}
+      >
+        {label}
+      </Body>
+    </Pressable>
+  );
+}
+
+const s = StyleSheet.create({
+  center: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: colors.background },
+  capabilityRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  chip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceMuted,
+  },
+  mapRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingVertical: 6 },
+  previewRow: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: spacing.sm,
+    marginTop: spacing.sm,
+    gap: 6,
+  },
+  previewInput: { paddingVertical: 7, fontSize: 14 },
+});
