@@ -1,17 +1,34 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
-import { Linking, Pressable, SectionList, StyleSheet, View } from "react-native";
+import { Alert, Pressable, SectionList, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Body, Button, Divider, EmptyState, TemperatureDot } from "@/components/ui";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
+import { startCall } from "@/services/calls";
 import { upcomingFollowUps } from "@/services/lists";
 import { colors, spacing, type } from "@/theme";
 
 /** Everything you promised to call back, soonest first. */
 export default function FollowUpsScreen() {
   const insets = useSafeAreaInsets();
-  const { data } = useQuery(() => upcomingFollowUps(200));
+  const { data, refresh } = useQuery(() => upcomingFollowUps(200));
+
+  /**
+   * Calling from here goes through the shared service, exactly as the dialer
+   * does. It used to open `tel:` directly, so a call started from a follow-up
+   * bypassed the provider entirely and was never recorded as an attempt.
+   */
+  async function callLead(leadId: number, phone: string | null) {
+    if (!phone) return;
+    const result = await startCall({ leadId });
+    refresh();
+    if (!result.ok) {
+      Alert.alert("Cannot call", result.message);
+      return;
+    }
+    Alert.alert("Call started", "Record what happened from the dialer.");
+  }
 
   const now = Math.floor(Date.now() / 1000);
   const due = data.filter((lead) => (lead.followUpAt ?? 0) <= now);
@@ -84,7 +101,7 @@ export default function FollowUpsScreen() {
           </View>
 
           <Pressable
-            onPress={() => item.phonePrimary && Linking.openURL(`tel:${item.phonePrimary}`)}
+            onPress={() => void callLead(item.id, item.phonePrimary)}
             disabled={!item.phonePrimary}
             hitSlop={10}
             style={[s.callButton, !item.phonePrimary && { opacity: 0.3 }]}

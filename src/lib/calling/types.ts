@@ -22,6 +22,8 @@ export type CallStatusUpdate = {
   providerStatus?: string;
   answeredAt?: number;
   endedAt?: number;
+  /** Twilio's numeric error code, kept so a failure can be looked up. */
+  errorCode?: number | string;
   errorMessage?: string;
 };
 

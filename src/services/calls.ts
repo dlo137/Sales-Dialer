@@ -95,7 +95,14 @@ function applyCallStatus(attemptId: number, update: CallStatusUpdate): void {
   if (update.providerStatus) patch.providerStatus = update.providerStatus;
   if (update.answeredAt !== undefined) patch.answeredAt = update.answeredAt;
   if (update.endedAt !== undefined) patch.endedAt = update.endedAt;
-  if (update.errorMessage) patch.errorMessage = update.errorMessage;
+  if (update.errorMessage) {
+    // The code lives in the message rather than a new column: it has to be
+    // visible wherever the message already is, and the schema stays put.
+    patch.errorMessage =
+      update.errorCode !== undefined && !update.errorMessage.startsWith("[")
+        ? `[${update.errorCode}] ${update.errorMessage}`
+        : update.errorMessage;
+  }
 
   if (Object.keys(patch).length === 0) return;
 

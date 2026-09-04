@@ -31,6 +31,8 @@ export type ActiveCallModalProps = {
   lead: ActiveCallLead | null;
   /** Seconds since the call was placed. */
   elapsed: number;
+  /** True while the token is being fetched and connect() is in flight. */
+  starting?: boolean;
   /** Twilio's last reported event, e.g. "ringing" / "connected". */
   providerStatus?: string | null;
   /** Set once Twilio reports the call answered. */
@@ -55,6 +57,7 @@ export function ActiveCallModal({
   visible,
   lead,
   elapsed,
+  starting,
   providerStatus,
   answeredAt,
   onHangUp,
@@ -62,7 +65,7 @@ export function ActiveCallModal({
 }: ActiveCallModalProps) {
   if (!lead) return null;
 
-  const state = describeState(providerStatus, Boolean(answeredAt));
+  const state = starting ? "Starting call…" : describeState(providerStatus, Boolean(answeredAt));
   const live = state === "Connected" || state === "Reconnecting…";
   const where = addressLines(lead);
 
@@ -81,11 +84,13 @@ export function ActiveCallModal({
             <Body muted style={{ fontSize: 13, fontWeight: "600" }}>
               {state}
             </Body>
-            {/* The timer runs from the moment the call was placed, so it is
-              * meaningful before Twilio reports an answer too. */}
-            <Body style={{ marginLeft: "auto", fontSize: 15, ...type.tabular }}>
-              {formatTimer(elapsed)}
-            </Body>
+            {/* No timer until the call is real; a clock ticking on a call
+              * that never rang is the thing that made this look live. */}
+            {starting ? null : (
+              <Body style={{ marginLeft: "auto", fontSize: 15, ...type.tabular }}>
+                {formatTimer(elapsed)}
+              </Body>
+            )}
           </View>
 
           <Title style={{ fontSize: 28, marginTop: spacing.lg }}>
@@ -121,7 +126,7 @@ export function ActiveCallModal({
           ) : null}
 
           <Button
-            label="End call"
+            label={starting ? "Cancel" : "End call"}
             icon="call"
             variant="danger"
             size="lg"

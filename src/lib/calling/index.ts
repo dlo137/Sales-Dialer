@@ -1,5 +1,7 @@
+import Constants, { ExecutionEnvironment } from "expo-constants";
 import { NativeModules, Platform } from "react-native";
 import { deviceProvider } from "./device";
+import { unavailableProvider } from "./unavailable";
 import { isTwilioNativeAvailable, twilioProvider } from "./twilio";
 import type { CallProvider } from "./types";
 
@@ -10,22 +12,37 @@ export type {
   PreflightResult,
   StatusSink,
 } from "./types";
-export { isTwilioNativeAvailable } from "./twilio";
+export { isTwilioNativeAvailable, getLastTwilioFailure, type TwilioFailure } from "./twilio";
+
+/**
+ * Expo Go, where the Twilio native module cannot exist at all.
+ *
+ * `executionEnvironment` is the supported way to tell the three cases apart:
+ * StoreClient is Expo Go, Standalone is a store/TestFlight build, Bare is a
+ * development build.
+ */
+export function isExpoGo(): boolean {
+  return Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+}
 
 /**
  * Which provider carries the call.
  *
- * Chosen by what the binary can actually do, not by configuration: a build
- * with the Twilio native module calls through Twilio, and everything else —
- * Expo Go, the simulator, web — keeps the `tel:` hand-off it has always had.
- * That is what lets one codebase run in both places without a flag to forget
- * to set.
+ * Twilio whenever the native module is there. Expo Go, which can never load
+ * it, keeps the `tel:` hand-off so the app stays usable while developing.
  *
- * Not cached: it is two cheap property reads, and re-checking each time means
- * a reload in Expo Go cannot leave a stale Twilio provider behind.
+ * A native build gets neither: if Twilio is missing from a binary that should
+ * have it, the call is refused rather than quietly handed to the phone app.
+ * Falling back there produced calls that looked placed, counted no attempt,
+ * and left "No result recorded" behind — the failure has to be visible.
  */
 export function getCallProvider(): CallProvider {
-  return isTwilioNativeAvailable() ? twilioProvider : deviceProvider;
+  if (isTwilioNativeAvailable()) return twilioProvider;
+  if (isExpoGo()) return deviceProvider;
+
+  return unavailableProvider(
+    "In-app calling is unavailable in this build. The Twilio native module did not load, so the call was not placed.",
+  );
 }
 
 export type CallProviderInfo = {
@@ -82,12 +99,14 @@ export function describeCallProvider(): CallProviderInfo {
   }
 
   return {
-    name: "device",
+    name: isExpoGo() ? "device" : "unavailable",
     inApp: false,
     reason:
       twilioModules.length > 0
-        ? `The Twilio module is present as ${twilioModules.join(", ")} but not under the expected name, so calls fall back to the phone app.`
-        : "The Twilio native module did not load, so calls hand off to the phone app. In Expo Go this is expected; in a store build it means the module is in the binary but did not register.",
+        ? `The Twilio module is present as ${twilioModules.join(", ")} but not under the expected name.`
+        : isExpoGo()
+          ? "Expo Go cannot load the Twilio module, so calls hand off to the phone app. A native build uses Twilio."
+          : "The Twilio native module did not load. Calls are refused rather than handed to the phone app, so nothing goes untracked.",
     twilioModules,
     nativeModuleCount: names.length,
   };

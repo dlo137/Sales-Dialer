@@ -17,6 +17,7 @@ import {
   StatusBadge,
   Title,
 } from "@/components/ui";
+import { startCall } from "@/services/calls";
 import { OUTCOME_LIST, TEMPERATURES, type Temperature } from "@/lib/dialing/outcomes";
 import { addressLines, formatAddress, formatDateTime, formatDuration, titleCase } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
@@ -81,6 +82,28 @@ export default function LeadScreen() {
       Platform.OS === "ios"
         ? `https://maps.apple.com/?q=${encodeURIComponent(leadAddress)}`
         : `geo:0,0?q=${encodeURIComponent(leadAddress)}`,
+    );
+  }
+
+  /**
+   * The same path the dialer uses.
+   *
+   * This button used to open `tel:` directly, which meant a call from here was
+   * carried by the phone app even on a build with Twilio, counted no attempt,
+   * and left no history. Routing it through `startCall` puts it under the same
+   * eligibility, attempt-counting and provider rules as everything else.
+   */
+  async function call() {
+    const result = await startCall({ leadId });
+    if (!result.ok) {
+      Alert.alert("Cannot call", result.message);
+      refresh();
+      return;
+    }
+    refresh();
+    Alert.alert(
+      "Call started",
+      `Calling ${lead!.phoneDisplay}. Record what happened from the dialer.`,
     );
   }
 
@@ -285,7 +308,7 @@ export default function LeadScreen() {
               <Button
                 label="Call"
                 icon="call"
-                onPress={() => void Linking.openURL(`tel:${lead.phonePrimary}`)}
+                onPress={() => void call()}
                 disabled={!lead.phonePrimary || lead.isDnc}
                 style={{ flex: 1 }}
               />

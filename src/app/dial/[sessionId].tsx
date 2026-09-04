@@ -39,7 +39,7 @@ import {
   formatTimer,
   titleCase,
 } from "@/lib/format";
-import { describeCallProvider, getCallProvider } from "@/lib/calling";
+import { describeCallProvider, getCallProvider, getLastTwilioFailure } from "@/lib/calling";
 import { useQuery } from "@/lib/use-query";
 import {
   cancelAttempt,
@@ -94,6 +94,16 @@ export default function DialerScreen() {
   const [followUpOpen, setFollowUpOpen] = useState(false);
   /** Set when the user sends the call sheet away without hanging up. */
   const [callSheetHidden, setCallSheetHidden] = useState(false);
+  /**
+   * Where the call is in its life.
+   *
+   * "starting" covers token fetch and `voice.connect`; "live" is only entered
+   * once Twilio has reported the call ringing or connected. An inserted
+   * attempt row is not enough — that was what put a live-looking sheet on
+   * screen for calls that never rang.
+   */
+  const [callPhase, setCallPhase] = useState<"idle" | "starting" | "live">("idle");
+  const [lastCallError, setLastCallError] = useState<string | null>(null);
   const dialingRef = useRef(false);
 
   // Which provider carries the call is fixed for the life of the binary.
@@ -142,7 +152,7 @@ export default function DialerScreen() {
 
   // Twilio reports Ringing/Connected by writing to the attempt row, and the
   // screen has no other way to hear about it, so poll while the sheet is up.
-  const callSheetOpen = callProvider.inApp && Boolean(liveAttempt) && !callSheetHidden;
+  const callSheetOpen = callProvider.inApp && callPhase !== "idle" && !callSheetHidden;
   useEffect(() => {
     if (!callSheetOpen) return;
     const timer = setInterval(refresh, 1000);
@@ -169,16 +179,33 @@ export default function DialerScreen() {
       // An attempt is still open when the user came back from the dialer
       // without recording an outcome, so this press is a redial: close that
       // attempt and count a new one rather than being rejected as a duplicate.
+      setCallPhase("starting");
+      setLastCallError(null);
+      setCallSheetHidden(false);
+
       const result = liveAttempt
         ? await redialCall({ leadId: lead.id, sessionId, line })
         : await startCall({ leadId: lead.id, sessionId, line });
       dialingRef.current = false;
 
       if (!result.ok) {
-        Alert.alert(liveAttempt ? "Cannot redial" : "Cannot call", result.message);
+        // The call never started, so nothing may look live. `result.message`
+        // now carries Twilio's own code and text.
+        setCallPhase("idle");
+        setCallSheetHidden(true);
+        const failure = getLastTwilioFailure();
+        const detail = failure
+          ? `${result.message}
+
+Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}` : ""}`
+          : result.message;
+        setLastCallError(detail);
+        Alert.alert(liveAttempt ? "Cannot redial" : "Call failed", detail);
         refresh();
         return;
       }
+
+      setCallPhase("live");
 
       haptic(Haptics.ImpactFeedbackStyle.Heavy);
       const started = result as CallStarted;
@@ -415,6 +442,21 @@ Twilio-named modules: ${
               <Ionicons name="warning-outline" size={16} color={colors.warning} />
               <Body style={{ flex: 1, fontSize: 12, color: colors.warning }}>
                 In-app calling is off — calls hand off to the phone app. Tap for details.
+              </Body>
+            </Pressable>
+          ) : null}
+
+          {/* The last thing Twilio refused to do. Stays on screen so a
+            * failure in a store build can actually be read, rather than
+            * vanishing with the alert. Carries no token or credential. */}
+          {lastCallError ? (
+            <Pressable
+              onPress={() => Alert.alert("Last call failure", lastCallError)}
+              style={s.callErrorBanner}
+            >
+              <Ionicons name="alert-circle-outline" size={16} color={colors.danger} />
+              <Body style={{ flex: 1, fontSize: 12, color: colors.danger }} numberOfLines={2}>
+                {lastCallError}
               </Body>
             </Pressable>
           ) : null}
@@ -715,6 +757,7 @@ Twilio-named modules: ${
 
       <ActiveCallModal
         visible={callSheetOpen}
+        starting={callPhase === "starting"}
         lead={lead}
         elapsed={elapsed}
         providerStatus={snapshot?.activeAttempt?.providerStatus}
@@ -725,6 +768,7 @@ Twilio-named modules: ${
           // dialer is what closes it out.
           void getCallProvider().endCall();
           setCallSheetHidden(true);
+          setCallPhase("idle");
           haptic(Haptics.ImpactFeedbackStyle.Medium);
           refresh();
         }}
@@ -757,6 +801,18 @@ const s = StyleSheet.create({
   },
   iconButton: { padding: 4 },
 
+  callErrorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.danger,
+    backgroundColor: colors.surfaceMuted,
+  },
   providerBanner: {
     flexDirection: "row",
     alignItems: "center",

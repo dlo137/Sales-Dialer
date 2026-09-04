@@ -17,6 +17,9 @@ export default defineConfig({
       { find: /^@\/db$/, replacement: path.resolve(process.cwd(), "tests/helpers/testDb.ts") },
       // React Native's source is Flow, which Node cannot parse.
       { find: /^react-native$/, replacement: path.resolve(process.cwd(), "tests/helpers/reactNativeStub.ts") },
+      // expo-constants is native; off-device the execution environment is faked
+      // so both the Expo Go and store-build policies can be tested.
+      { find: /^expo-constants$/, replacement: path.resolve(process.cwd(), "tests/helpers/expoConstantsStub.ts") },
       { find: /^@\//, replacement: path.resolve(process.cwd(), "src") + "/" },
     ],
   },
