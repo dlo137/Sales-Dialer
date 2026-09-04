@@ -345,3 +345,85 @@ describe("commit", () => {
     expect(stored.isDnc).toBe(false);
   });
 });
+
+describe("unlabelled city column", () => {
+  /** Rows keyed by header, the shape parseCsvText/parseXlsxBytes produce. */
+  const build = (headers: string[], records: string[][]) =>
+    records.map((values) => Object.fromEntries(headers.map((h, i) => [h, values[i] ?? ""])));
+
+  it("recovers a blank-headed city sitting between address and state", () => {
+    // What the export actually looks like: the city header is empty, so
+    // normalizeHeaders named it "Column 4".
+    const headers = ["Name", "Phone", "Address", "Column 4", "State", "Zip"];
+    const rows = build(headers, [
+      ["Ana Diaz", "4075550001", "12 Oak St", "Orlando", "FL", "32801"],
+      ["Bob Lee", "4075550002", "5 Pine Ave", "Tampa", "FL", "33601"],
+      ["Cy Ford", "4075550003", "9 Elm Rd", "Kissimmee", "FL", "34741"],
+    ]);
+
+    const mapping = detectMapping(headers, rows);
+    expect(mapping["Column 4"]).toBe("city");
+    expect(applyMapping(rows, mapping)[0].city).toBe("Orlando");
+  });
+
+  it("recovers one sitting immediately before the postcode", () => {
+    const headers = ["Name", "Phone", "Address", "Column 4", "Zip"];
+    const rows = build(headers, [
+      ["Ana", "4075550001", "12 Oak St", "Orlando", "32801"],
+      ["Bob", "4075550002", "5 Pine Ave", "Tampa", "33601"],
+    ]);
+    expect(detectMapping(headers, rows)["Column 4"]).toBe("city");
+  });
+
+  it("recovers one sitting just after the postcode", () => {
+    const headers = ["Name", "Phone", "Zip", "Column 4"];
+    const rows = build(headers, [
+      ["Ana", "4075550001", "32801", "Orlando"],
+      ["Bob", "4075550002", "33601", "Tampa"],
+    ]);
+    expect(detectMapping(headers, rows)["Column 4"]).toBe("city");
+  });
+
+  it("does not mistake a street column for the city", () => {
+    const headers = ["Name", "Phone", "Column 3", "Zip"];
+    const rows = build(headers, [
+      ["Ana", "4075550001", "12 Oak St", "32801"],
+      ["Bob", "4075550002", "5 Pine Ave", "33601"],
+    ]);
+    expect(detectMapping(headers, rows)["Column 3"]).toBe("");
+  });
+
+  it("does not mistake a state abbreviation column for the city", () => {
+    const headers = ["Name", "Phone", "Column 3", "Zip"];
+    const rows = build(headers, [
+      ["Ana", "4075550001", "FL", "32801"],
+      ["Bob", "4075550002", "GA", "33601"],
+    ]);
+    expect(detectMapping(headers, rows)["Column 3"]).toBe("");
+  });
+
+  it("leaves a labelled city column alone", () => {
+    const headers = ["Name", "Phone", "Column 3", "City", "Zip"];
+    const rows = build(headers, [
+      ["Ana", "4075550001", "whatever", "Orlando", "32801"],
+      ["Bob", "4075550002", "whatever", "Tampa", "33601"],
+    ]);
+    const mapping = detectMapping(headers, rows);
+    expect(mapping["City"]).toBe("city");
+    expect(mapping["Column 3"]).toBe("");
+  });
+
+  it("infers nothing without a postcode column to anchor to", () => {
+    const headers = ["Name", "Phone", "Column 3"];
+    const rows = build(headers, [
+      ["Ana", "4075550001", "Orlando"],
+      ["Bob", "4075550002", "Tampa"],
+    ]);
+    expect(detectMapping(headers, rows)["Column 3"]).toBe("");
+  });
+
+  it("stays headers-only when no rows are supplied", () => {
+    const headers = ["Name", "Phone", "Column 3", "Zip"];
+    expect(detectMapping(headers)["Column 3"]).toBe("");
+  });
+});

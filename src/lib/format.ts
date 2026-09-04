@@ -92,3 +92,30 @@ export function pluralize(count: number, singular: string, plural?: string): str
 export function titleCase(value: string): string {
   return value.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
+
+type AddressParts = {
+  address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  postalCode?: string | null;
+};
+
+/**
+ * A postal address as the lines it is written on: the street, then the city,
+ * state and postcode beneath it. Missing parts are skipped, so a lead with only
+ * a city yields a single line rather than stray punctuation.
+ */
+export function addressLines(parts: AddressParts): string[] {
+  const street = parts.address?.trim();
+  const locality = [parts.city?.trim(), parts.state?.trim()].filter(Boolean).join(", ");
+  const withPostcode = [locality, parts.postalCode?.trim()].filter(Boolean).join(" ");
+  return [street, withPostcode].filter((line): line is string => Boolean(line));
+}
+
+/**
+ * The same address on one line, for a maps query or anywhere a single string is
+ * needed. The middle dot keeps street and locality reading apart.
+ */
+export function formatAddress(parts: AddressParts): string {
+  return addressLines(parts).join(" · ");
+}

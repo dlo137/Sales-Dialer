@@ -54,6 +54,8 @@ export type LeadSort = (typeof LEAD_SORTS)[number];
 
 export type LeadQuery = {
   search?: string;
+  /** Cities to show. Undefined or empty means every city. */
+  cities?: string[];
   filter: LeadFilter;
   sort: LeadSort;
   direction: "asc" | "desc";

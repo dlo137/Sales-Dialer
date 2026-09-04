@@ -116,14 +116,80 @@ export function normalizeHeader(header: string): string {
 
 export type ColumnMapping = Record<string, LeadField | "">;
 
+/** Up to `limit` non-empty values from one column. */
+function sampleColumn(
+  rows: Record<string, unknown>[],
+  header: string,
+  limit = 50,
+): string[] {
+  const values: string[] = [];
+  for (const row of rows) {
+    const raw = row[header];
+    if (raw === null || raw === undefined) continue;
+    const value = String(raw).trim();
+    if (value) values.push(value);
+    if (values.length >= limit) break;
+  }
+  return values;
+}
+
+/**
+ * Whether a column's values read like city names.
+ *
+ * Cities are words: no digits (that rules out a street or a postcode) and more
+ * than two characters (that rules out a state abbreviation). Most of the column
+ * has to qualify, so one stray value does not decide it.
+ */
+function looksLikeCity(values: string[]): boolean {
+  if (values.length === 0) return false;
+  const plausible = values.filter(
+    (value) => !/\d/.test(value) && value.length >= 3 && value.length <= 40,
+  );
+  return plausible.length / values.length >= 0.8;
+}
+
+/**
+ * The city column in a sheet that never labelled it.
+ *
+ * Exports routinely ship the address block with a blank header over the city,
+ * which no amount of alias matching can find. It is reliably beside the
+ * postcode though, so search outward from there — left first, since
+ * "City, State, Zip" is the usual order — and confirm against the values so a
+ * street or a state column is not claimed by position alone.
+ */
+function inferCityColumn(
+  headers: string[],
+  mapping: ColumnMapping,
+  rows: Record<string, unknown>[],
+): string | null {
+  const postcode = headers.findIndex((header) => mapping[header] === "postalCode");
+  if (postcode === -1) return null;
+
+  const search = [postcode - 1, postcode - 2, postcode + 1, postcode + 2];
+  for (const index of search) {
+    if (index < 0 || index >= headers.length) continue;
+    const header = headers[index];
+    // Anything a header already claimed is not up for grabs.
+    if (mapping[header]) continue;
+    if (looksLikeCity(sampleColumn(rows, header))) return header;
+  }
+  return null;
+}
+
 /**
  * Best-effort mapping from spreadsheet headers to lead fields.
  *
  * Each field is claimed at most once — the highest-confidence header wins, so
  * a sheet with both "Phone" and "Cell" maps them to primary and (via fallback)
  * leaves the other unmapped rather than fighting over the same field.
+ *
+ * Passing `rows` additionally lets an unlabelled city column be recovered from
+ * its position and contents; without them, detection is headers-only.
  */
-export function detectMapping(headers: string[]): ColumnMapping {
+export function detectMapping(
+  headers: string[],
+  rows?: Record<string, unknown>[],
+): ColumnMapping {
   const mapping: ColumnMapping = {};
   const claimed = new Set<LeadField>();
 
@@ -168,6 +234,16 @@ export function detectMapping(headers: string[]): ColumnMapping {
     mapping[candidate.header] = candidate.field;
     claimed.add(candidate.field);
     usedHeaders.add(candidate.header);
+  }
+
+  // Headers alone cannot find a column that was never labelled.
+  if (!claimed.has("city") && rows && rows.length > 0) {
+    const inferred = inferCityColumn(headers, mapping, rows);
+    if (inferred) {
+      mapping[inferred] = "city";
+      claimed.add("city");
+      usedHeaders.add(inferred);
+    }
   }
 
   for (const header of headers) {

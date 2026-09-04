@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db";
 import { leads, suppressionList, type Lead } from "@/db/schema";
 import { getSettings } from "@/services/settings";
@@ -19,7 +19,30 @@ export type QueueOptions = {
   /** Lead to hold back, normally the one just dialed, so nobody is called twice in a row. */
   excludeLeadId?: number | null;
   nowSeconds?: number;
+  /** Cities to dial within. Null or empty means the whole list. */
+  cities?: string[] | null;
 };
+
+/**
+ * Restrict to a set of cities, matching how the import screen groups them:
+ * trimmed text, with "" standing for leads that have no city at all.
+ *
+ * Returns undefined for "no restriction" so it composes into `and()` without
+ * a special case at every call site.
+ */
+export function cityPredicate(cities?: string[] | null): SQL | undefined {
+  if (!cities || cities.length === 0) return undefined;
+
+  const normalized = sql`TRIM(COALESCE(${leads.city}, ''))`;
+  const named = cities.filter((city) => city !== "");
+  const clauses: SQL[] = [];
+
+  if (named.length > 0) clauses.push(inArray(normalized, named));
+  if (named.length !== cities.length) clauses.push(sql`${normalized} = ''`);
+
+  if (clauses.length === 0) return undefined;
+  return clauses.length === 1 ? clauses[0] : or(...clauses)!;
+}
 
 /**
  * WHERE clause for "this lead may be auto-dialed right now".
@@ -27,7 +50,12 @@ export type QueueOptions = {
  * Kept as a single composable predicate so the queue query, the remaining
  * count and the queue preview can never drift apart.
  */
-function eligibilityPredicate(listId: number, maxAttempts: number, nowSeconds: number): SQL {
+function eligibilityPredicate(
+  listId: number,
+  maxAttempts: number,
+  nowSeconds: number,
+  cities?: string[] | null,
+): SQL {
   const suppressed = getDb()
     .select({ phone: suppressionList.phoneNumber })
     .from(suppressionList);
@@ -42,6 +70,7 @@ function eligibilityPredicate(listId: number, maxAttempts: number, nowSeconds: n
     sql`${leads.attemptCount} < ${maxAttempts}`,
     or(isNull(leads.nextAttemptAt), sql`${leads.nextAttemptAt} <= ${nowSeconds}`),
     notInArray(leads.phonePrimary, suppressed),
+    cityPredicate(cities),
   )!;
 }
 
@@ -64,9 +93,10 @@ export function getNextEligibleLead({
   listId,
   excludeLeadId,
   nowSeconds = Math.floor(Date.now() / 1000),
+  cities,
 }: QueueOptions): Lead | null {
   const { shuffleEnabled, maxAttempts } = getSettings();
-  const base = eligibilityPredicate(listId, maxAttempts, nowSeconds);
+  const base = eligibilityPredicate(listId, maxAttempts, nowSeconds, cities);
   const where = excludeLeadId ? and(base, ne(leads.id, excludeLeadId))! : base;
 
   const row = getDb()
@@ -99,19 +129,20 @@ export function getQueuePreview(
   listId: number,
   limit = 12,
   nowSeconds = Math.floor(Date.now() / 1000),
+  cities?: string[] | null,
 ): Lead[] {
   const { shuffleEnabled, maxAttempts } = getSettings();
   return getDb()
     .select()
     .from(leads)
-    .where(eligibilityPredicate(listId, maxAttempts, nowSeconds))
+    .where(eligibilityPredicate(listId, maxAttempts, nowSeconds, cities))
     .orderBy(...queueOrder(shuffleEnabled))
     .limit(limit)
     .all();
 }
 
 /** How many leads in this list are still callable at some point. */
-export function countRemaining(listId: number): number {
+export function countRemaining(listId: number, cities?: string[] | null): number {
   const { maxAttempts } = getSettings();
   const row = getDb()
     .select({ count: sql<number>`count(*)` })
@@ -124,6 +155,7 @@ export function countRemaining(listId: number): number {
         sql`${leads.phonePrimary} IS NOT NULL AND ${leads.phonePrimary} <> ''`,
         notInArray(leads.status, TERMINAL_STATUSES as unknown as string[]),
         sql`${leads.attemptCount} < ${maxAttempts}`,
+        cityPredicate(cities),
       )!,
     )
     .get();
@@ -131,12 +163,16 @@ export function countRemaining(listId: number): number {
 }
 
 /** How many are callable *right now* (retry delays already elapsed). */
-export function countReadyNow(listId: number, nowSeconds = Math.floor(Date.now() / 1000)): number {
+export function countReadyNow(
+  listId: number,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  cities?: string[] | null,
+): number {
   const { maxAttempts } = getSettings();
   const row = getDb()
     .select({ count: sql<number>`count(*)` })
     .from(leads)
-    .where(eligibilityPredicate(listId, maxAttempts, nowSeconds))
+    .where(eligibilityPredicate(listId, maxAttempts, nowSeconds, cities))
     .get();
   return row?.count ?? 0;
 }
@@ -145,6 +181,7 @@ export function countReadyNow(listId: number, nowSeconds = Math.floor(Date.now()
 export function nextRetryAvailableAt(
   listId: number,
   nowSeconds = Math.floor(Date.now() / 1000),
+  cities?: string[] | null,
 ): number | null {
   const { maxAttempts } = getSettings();
   const row = getDb()
@@ -158,6 +195,7 @@ export function nextRetryAvailableAt(
         notInArray(leads.status, TERMINAL_STATUSES as unknown as string[]),
         sql`${leads.attemptCount} < ${maxAttempts}`,
         sql`${leads.nextAttemptAt} > ${nowSeconds}`,
+        cityPredicate(cities),
       )!,
     )
     .get();

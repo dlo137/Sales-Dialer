@@ -20,6 +20,7 @@ import {
   Title,
 } from "@/components/ui";
 import { analyzeRows, summarize, type AnalyzedRow } from "@/lib/imports/analyze";
+import { countCities, includedRows } from "@/lib/imports/cities";
 import {
   applyMapping,
   detectMapping,
@@ -38,6 +39,7 @@ import {
   type ParsedSheet,
 } from "@/lib/imports/spreadsheet";
 import { EMPTY_IMPORT_ROW, type DuplicateStrategy, type ImportRowInput } from "@/lib/imports/types";
+import { startTrace } from "@/lib/debug";
 import { useQuery } from "@/lib/use-query";
 import { commitImport } from "@/services/imports";
 import { phoneIndexForList } from "@/services/leads";
@@ -55,6 +57,19 @@ import { colors, radius, spacing } from "@/theme";
 type Source =
   | { kind: "spreadsheet"; filename: string; sheet: ParsedSheet }
   | { kind: "image"; filename: string };
+
+/**
+ * How many rows the editable preview draws.
+ *
+ * Every row renders three text inputs, and this list sits inside a plain
+ * ScrollView, so nothing is recycled — a few thousand rows is tens of
+ * thousands of live inputs and the screen stops responding while they mount.
+ * The cap is a display limit only: `rows` is imported in full.
+ */
+const PREVIEW_LIMIT = 100;
+
+/** City chips drawn at once; the search box reaches the rest. */
+const CITY_CHIP_LIMIT = 120;
 
 const STATUS_META: Record<AnalyzedRow["status"], { label: string; color: string }> = {
   valid: { label: "Ready", color: colors.success },
@@ -77,59 +92,135 @@ export default function ImportScreen() {
   const [newListName, setNewListName] = useState("");
   const [strategy, setStrategy] = useState<DuplicateStrategy>("skip");
 
+  /** Cities picked for import. Nothing is selected until the user chooses. */
+  const [selectedCities, setSelectedCities] = useState<Set<string>>(new Set());
+  const [citySearch, setCitySearch] = useState("");
+
   useEffect(() => {
     void isOcrConfigured().then(setOcrReady);
   }, []);
 
   /* ------------------------------------------------------------ analysis -- */
 
+  const cityCounts = useMemo(() => countCities(rows), [rows]);
+
+  /** There is only a choice to make when the file holds more than one city. */
+  const cityChoice = cityCounts.length > 1;
+
+  const included = useMemo(
+    () => includedRows(rows, cityChoice ? selectedCities : null),
+    [rows, cityChoice, selectedCities],
+  );
+
   const analysis = useMemo(() => {
-    if (rows.length === 0) return null;
-    const analyzed = analyzeRows(rows, {
-      existingPhones: targetListId ? phoneIndexForList(targetListId) : new Map(),
-      suppressedPhones: getSuppressedSet(),
-    });
+    if (included.length === 0) return null;
+    const analyzed = analyzeRows(
+      included.map((entry) => entry.row),
+      {
+        existingPhones: targetListId ? phoneIndexForList(targetListId) : new Map(),
+        suppressedPhones: getSuppressedSet(),
+      },
+    );
     return { rows: analyzed, summary: summarize(analyzed) };
-  }, [rows, targetListId]);
+  }, [included, targetListId]);
+
+  /** Cities offered as chips: narrowed by the search box, then capped. */
+  const cityChips = useMemo(() => {
+    const term = citySearch.trim().toLowerCase();
+    const matched = term
+      ? cityCounts.filter(([name]) => name.toLowerCase().includes(term))
+      : cityCounts;
+    return { shown: matched.slice(0, CITY_CHIP_LIMIT), total: matched.length };
+  }, [cityCounts, citySearch]);
+
+  function toggleCity(name: string) {
+    setSelectedCities((current) => {
+      const next = new Set(current);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
 
   /* ---------------------------------------------------------- file pick -- */
 
   const pickSpreadsheet = useCallback(async () => {
+    const trace = startTrace("import");
+    trace("picker opened");
+
     const result = await DocumentPicker.getDocumentAsync({
       type: ["text/csv", "text/comma-separated-values", "text/plain", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "*/*"],
       copyToCacheDirectory: true,
     });
-    if (result.canceled || !result.assets?.[0]) return;
+    if (result.canceled || !result.assets?.[0]) {
+      trace("picker cancelled");
+      return;
+    }
 
     const asset = result.assets[0];
+    trace("picked", { name: asset.name, size: asset.size, mimeType: asset.mimeType });
     setBusy("Reading file…");
     try {
       assertSupportedSpreadsheet(asset.name);
       const file = new File(asset.uri);
       const ext = extensionOf(asset.name);
+      trace("file opened", { ext });
 
-      const sheet =
-        ext === ".xlsx" || ext === ".xlsm"
-          ? await parseXlsxBytes(await file.bytes())
-          : parseCsvText(await file.text());
+      let sheet: ParsedSheet;
+      if (ext === ".xlsx" || ext === ".xlsm") {
+        const bytes = await file.bytes();
+        trace("bytes read", { bytes: bytes.length });
+        sheet = await parseXlsxBytes(bytes);
+      } else {
+        const text = await file.text();
+        trace("text read", { chars: text.length });
+        sheet = parseCsvText(text);
+      }
+      trace("parsed", { headers: sheet.headers.length, rows: sheet.rows.length });
 
-      const detected = detectMapping(sheet.headers);
+      const detected = detectMapping(sheet.headers, sheet.rows);
+      trace("mapping detected", { mapped: Object.values(detected).filter(Boolean).length });
+
+      const mapped = applyMapping(sheet.rows, detected);
+      trace("mapping applied", { rows: mapped.length });
+
       setSource({ kind: "spreadsheet", filename: asset.name, sheet });
       setMapping(detected);
-      setRows(applyMapping(sheet.rows, detected));
+      setRows(mapped);
       if (!newListName) setNewListName(asset.name.replace(/\.[^.]+$/, "").slice(0, 60));
+      trace("state set — handing off to render");
 
-      if (!Object.values(detected).includes("phonePrimary")) {
+      if (sheet.truncated) {
+        Alert.alert(
+          "Large file",
+          `This sheet holds more rows than can be read on a phone, so the first ${mapped.length.toLocaleString()} were taken. Split the file if you need the rest.`,
+        );
+      } else if (!Object.values(detected).includes("phonePrimary")) {
         Alert.alert("No phone column found", "Pick the column that holds the phone number below.");
       }
     } catch (error) {
+      trace("failed", { error: error instanceof Error ? error.message : String(error) });
       const message =
         error instanceof ImportParseError ? error.message : "Could not read that file.";
       Alert.alert("Import failed", message);
     } finally {
       setBusy(null);
+      trace("spinner cleared");
     }
   }, [newListName]);
+
+  /**
+   * Fires after the preview has actually been committed to the screen. If the
+   * trace above ends at "spinner cleared" and this never prints, the work that
+   * is hanging is the render itself, not the parsing.
+   */
+  useEffect(() => {
+    if (rows.length === 0) return;
+    console.log(
+      `[import] render committed rows=${rows.length} included=${included.length} previewed=${Math.min(included.length, PREVIEW_LIMIT)}` +
+        `${source?.kind === "spreadsheet" ? ` headers=${source.sheet.headers.length}` : ""}`,
+    );
+  }, [rows, included, source]);
 
   const pickImage = useCallback(
     async (from: "camera" | "library") => {
@@ -197,6 +288,9 @@ export default function ImportScreen() {
     }
     setMapping(next);
     setRows(applyMapping(source.sheet.rows, next));
+    // The city column may have just moved, so the old selection no longer
+    // refers to anything.
+    setSelectedCities(new Set());
   }
 
   function editRow(index: number, field: keyof ImportRowInput, value: string) {
@@ -211,6 +305,8 @@ export default function ImportScreen() {
     setSource(null);
     setRows([]);
     setMapping({});
+    setSelectedCities(new Set());
+    setCitySearch("");
   }
 
   /* ------------------------------------------------------------ commit --- */
@@ -231,7 +327,7 @@ export default function ImportScreen() {
       sourceType: source?.kind === "image" ? "image" : extensionOf(source?.filename ?? "") === ".csv" ? "csv" : "xlsx",
       originalFilename: source?.filename,
       duplicateStrategy: strategy,
-      rows,
+      rows: included.map((entry) => entry.row),
     });
 
     const parts = [`${result.imported} imported`];
@@ -412,6 +508,84 @@ export default function ImportScreen() {
         </Card>
       ) : null}
 
+      {/* City filter
+        *
+        * A regional list usually arrives as one big export, and only part of it
+        * is worth dialling. Filtering here rather than after the import keeps
+        * the unwanted rows out of the database entirely.
+        */}
+      {cityCounts.length > 1 ? (
+        <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
+          <SectionHeader
+            right={
+              <View style={{ flexDirection: "row", gap: spacing.md }}>
+                <Pressable
+                  onPress={() => setSelectedCities(new Set(cityCounts.map(([name]) => name)))}
+                  hitSlop={8}
+                >
+                  <Body style={s.cityAction}>Select all</Body>
+                </Pressable>
+                {selectedCities.size > 0 ? (
+                  <Pressable onPress={() => setSelectedCities(new Set())} hitSlop={8}>
+                    <Body style={s.cityAction}>Clear</Body>
+                  </Pressable>
+                ) : null}
+              </View>
+            }
+          >
+            Cities
+          </SectionHeader>
+          <Body
+            muted={selectedCities.size > 0}
+            style={{
+              fontSize: 12,
+              marginBottom: spacing.sm,
+              color: selectedCities.size === 0 ? colors.warning : undefined,
+            }}
+          >
+            {selectedCities.size === 0
+              ? `Tap the cities you want. Nothing is imported until you pick at least one of the ${cityCounts.length.toLocaleString()}.`
+              : `${selectedCities.size.toLocaleString()} of ${cityCounts.length.toLocaleString()} cities · ${included.length.toLocaleString()} of ${rows.length.toLocaleString()} rows.`}
+          </Body>
+
+          {cityCounts.length > 12 ? (
+            <Input
+              value={citySearch}
+              onChangeText={setCitySearch}
+              placeholder="Find a city"
+              autoCapitalize="words"
+              autoCorrect={false}
+              style={{ marginBottom: spacing.sm }}
+            />
+          ) : null}
+
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+            {cityChips.shown.map(([name, count]) => (
+              <Chip
+                key={name || "__no_city__"}
+                small
+                label={`${name || "No city"} · ${count.toLocaleString()}`}
+                active={selectedCities.has(name)}
+                onPress={() => toggleCity(name)}
+              />
+            ))}
+          </View>
+
+          {cityChips.total > cityChips.shown.length ? (
+            <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
+              {(cityChips.total - cityChips.shown.length).toLocaleString()} more — search to narrow
+              the list.
+            </Body>
+          ) : null}
+
+          {cityChips.total === 0 ? (
+            <Body faint style={{ fontSize: 12 }}>
+              No city matches “{citySearch.trim()}”.
+            </Body>
+          ) : null}
+        </Card>
+      ) : null}
+
       {/* Summary */}
       {analysis ? (
         <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.md }}>
@@ -439,7 +613,11 @@ export default function ImportScreen() {
         * correcting rows, which is optional.
         */}
       <Button
-        label={`Import ${importable} lead${importable === 1 ? "" : "s"}`}
+        label={
+          cityChoice && selectedCities.size === 0
+            ? "Select a city to import"
+            : `Import ${importable.toLocaleString()} lead${importable === 1 ? "" : "s"}`
+        }
         icon="download"
         onPress={commit}
         disabled={importable === 0}
@@ -466,8 +644,9 @@ export default function ImportScreen() {
           Review and correct
         </SectionHeader>
 
-        {rows.map((row, index) => {
-          const analyzed = analysis?.rows[index];
+        {included.slice(0, PREVIEW_LIMIT).map((entry, position) => {
+          const { row, index } = entry;
+          const analyzed = analysis?.rows[position];
           const meta = analyzed ? STATUS_META[analyzed.status] : null;
 
           return (
@@ -495,18 +674,38 @@ export default function ImportScreen() {
                 keyboardType="phone-pad"
                 style={s.previewInput}
               />
+              {/* City rather than company: it is the field the import is
+                * filtered on, so a blank or misspelt one is worth catching
+                * here, and a correction re-groups the chips above. */}
               <Input
-                value={row.company}
-                onChangeText={(v) => editRow(index, "company", v)}
-                placeholder="Company"
+                value={row.city}
+                onChangeText={(v) => editRow(index, "city", v)}
+                placeholder="City"
+                autoCapitalize="words"
                 style={s.previewInput}
               />
             </View>
           );
         })}
 
-        {rows.length === 0 ? (
-          <EmptyState title="No rows left" description="Add one, or start over with another file." />
+        {included.length > PREVIEW_LIMIT ? (
+          <Body faint style={{ fontSize: 12, marginTop: spacing.md, textAlign: "center" }}>
+            Showing the first {PREVIEW_LIMIT} of {included.length.toLocaleString()} rows. All
+            {" "}
+            {included.length.toLocaleString()} will be imported — the counts above cover every
+            selected row.
+          </Body>
+        ) : null}
+
+        {included.length === 0 ? (
+          <EmptyState
+            title={rows.length === 0 ? "No rows left" : "No cities selected"}
+            description={
+              rows.length === 0
+                ? "Add one, or start over with another file."
+                : "Pick the cities you want in the Cities section above."
+            }
+          />
         ) : null}
       </Card>
     </ScrollView>
@@ -566,4 +765,5 @@ const s = StyleSheet.create({
     gap: 6,
   },
   previewInput: { paddingVertical: 7, fontSize: 14 },
+  cityAction: { fontSize: 12, fontWeight: "600", color: colors.primary },
 });

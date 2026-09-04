@@ -1,5 +1,6 @@
 import Papa from "papaparse";
 import { parseXlsx } from "./xlsx";
+import { startTrace } from "@/lib/debug";
 
 /**
  * Reads a picked file into a header row plus data rows.
@@ -13,6 +14,8 @@ export type ParsedSheet = {
   headers: string[];
   rows: Record<string, string>[];
   sheetName?: string;
+  /** True when the sheet held more rows than the reader was willing to take. */
+  truncated?: boolean;
 };
 
 export class ImportParseError extends Error {
@@ -53,23 +56,52 @@ function normalizeHeaders(raw: string[]): string[] {
   });
 }
 
-function toSheet(matrix: string[][], sheetName?: string): ParsedSheet {
+/**
+ * Column indexes that hold something — a header, or a value in any row.
+ *
+ * A column that is blank from top to bottom is an artifact of the file rather
+ * than data: a trailing comma in a CSV, or a formatting-only cell in a
+ * worksheet. Keeping them would turn each into a "Column N" the user is asked
+ * to map. A column with a header but no values is still real, so it stays.
+ */
+function occupiedColumns(matrix: string[][]): number[] {
+  const used: boolean[] = [];
+  for (const row of matrix) {
+    for (let i = 0; i < row.length; i++) {
+      if (!used[i] && (row[i] ?? "").trim() !== "") used[i] = true;
+    }
+  }
+  const kept: number[] = [];
+  for (let i = 0; i < used.length; i++) if (used[i]) kept.push(i);
+  return kept;
+}
+
+function toSheet(matrix: string[][], sheetName?: string, truncated?: boolean): ParsedSheet {
+  const trace = startTrace("sheet");
   if (matrix.length === 0) throw new ImportParseError("That file appears to be empty.");
 
-  const headers = normalizeHeaders(matrix[0]);
+  const widest = matrix.reduce((max, row) => Math.max(max, row.length), 0);
+  trace("start", { matrixRows: matrix.length, widestRow: widest });
+
+  const columns = occupiedColumns(matrix);
+  if (columns.length === 0) throw new ImportParseError("That file appears to be empty.");
+  trace("columns kept", { of: widest, kept: columns.length });
+
+  const headers = normalizeHeaders(columns.map((column) => matrix[0][column] ?? ""));
   const rows = matrix
     .slice(1)
     .map((row) => {
       const record: Record<string, string> = {};
       headers.forEach((header, i) => {
-        record[header] = (row[i] ?? "").trim();
+        record[header] = (row[columns[i]] ?? "").trim();
       });
       return record;
     })
     .filter((row) => Object.values(row).some((value) => value !== ""));
+  trace("rows built", { headers: headers.length, rows: rows.length });
 
   if (rows.length === 0) throw new ImportParseError("No data rows were found in that file.");
-  return { headers, rows, sheetName };
+  return { headers, rows, sheetName, truncated };
 }
 
 export function parseCsvText(text: string): ParsedSheet {
@@ -89,8 +121,8 @@ export function parseCsvText(text: string): ParsedSheet {
 
 export async function parseXlsxBytes(bytes: Uint8Array): Promise<ParsedSheet> {
   try {
-    const { rows, sheetName } = await parseXlsx(bytes);
-    return toSheet(rows, sheetName);
+    const { rows, sheetName, truncated } = await parseXlsx(bytes);
+    return toSheet(rows, sheetName, truncated);
   } catch (error) {
     if (error instanceof ImportParseError) throw error;
     const message = error instanceof Error ? error.message : "Unknown error";

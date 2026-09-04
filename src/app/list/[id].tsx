@@ -17,9 +17,10 @@ import {
   StatusBadge,
   TemperatureDot,
 } from "@/components/ui";
+import { CityFilterModal } from "@/components/CityFilterModal";
 import { formatRelative, pluralize } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
-import { queryLeads } from "@/services/leads";
+import { citiesForList, queryLeads } from "@/services/leads";
 import { deleteList, duplicateList, getListWithStats, updateList } from "@/services/lists";
 import { exportFilename, exportListToCsv } from "@/services/export";
 import { moveToNextLead, startOrResumeSession } from "@/services/sessions";
@@ -35,23 +36,28 @@ export default function ListScreen() {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<LeadFilter>("all");
   const [page, setPage] = useState(1);
+  /** Cities being shown. Empty means all of them. */
+  const [cities, setCities] = useState<string[]>([]);
+  const [cityPickerOpen, setCityPickerOpen] = useState(false);
 
   const { data, refresh } = useQuery(
     () => ({
       list: getListWithStats(listId),
       settings: getSettings(),
+      cityOptions: citiesForList(listId),
       page: queryLeads(listId, {
         ...DEFAULT_LEAD_QUERY,
         search,
         filter,
+        cities,
         page,
         pageSize: 50,
       }),
     }),
-    [listId, search, filter, page],
+    [listId, search, filter, cities, page],
   );
 
-  const { list, settings, page: leadPage } = data;
+  const { list, settings, page: leadPage, cityOptions } = data;
 
   if (!list) {
     return (
@@ -64,7 +70,7 @@ export default function ListScreen() {
   }
 
   function startDialing() {
-    const session = startOrResumeSession(listId);
+    const session = startOrResumeSession(listId, undefined, cities);
     moveToNextLead(session.id, false);
     router.push(`/dial/${session.id}`);
   }
@@ -168,6 +174,38 @@ export default function ListScreen() {
           </Body>
         </View>
         <ProgressBar value={list.completionPct} style={{ marginTop: spacing.sm }} />
+
+        {/* City filter
+          *
+          * Sits above Start Dialing because it changes what dialing will do:
+          * the chosen cities are saved onto the session, so the queue works
+          * through exactly the subset shown here.
+          */}
+        {cityOptions.length > 1 ? (
+          <Pressable onPress={() => setCityPickerOpen(true)} style={s.cityButton}>
+            <Ionicons name="location-outline" size={16} color={colors.primary} />
+            <Body style={{ flex: 1, fontSize: 14, fontWeight: "600" }} numberOfLines={1}>
+              {cities.length === 0
+                ? `All cities (${cityOptions.length.toLocaleString()})`
+                : cities.length === 1
+                  ? (cities[0] || "No city")
+                  : `${cities.length.toLocaleString()} cities`}
+            </Body>
+            {cities.length > 0 ? (
+              <Pressable
+                onPress={() => {
+                  setCities([]);
+                  setPage(1);
+                }}
+                hitSlop={10}
+              >
+                <Ionicons name="close-circle" size={18} color={colors.textFaint} />
+              </Pressable>
+            ) : null}
+            <Ionicons name="chevron-down" size={16} color={colors.textFaint} />
+          </Pressable>
+        ) : null}
+
         <Button
           label={list.remaining === 0 ? "List finished" : "Start Dialing"}
           icon={list.remaining === 0 ? "checkmark-circle" : "call"}
@@ -177,6 +215,19 @@ export default function ListScreen() {
           style={{ marginTop: spacing.md }}
         />
       </View>
+
+      <CityFilterModal
+        visible={cityPickerOpen}
+        cities={cityOptions}
+        selected={cities}
+        onCancel={() => setCityPickerOpen(false)}
+        onApply={(next) => {
+          // Selecting every city is the same as selecting none of them.
+          setCities(next.length === cityOptions.length ? [] : next);
+          setPage(1);
+          setCityPickerOpen(false);
+        }}
+      />
 
       {/* Search + filters */}
       <View style={s.controls}>
@@ -306,6 +357,18 @@ const s = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   controls: { paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  cityButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginTop: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceMuted,
+  },
   filterChip: {
     paddingHorizontal: spacing.md,
     paddingVertical: 6,

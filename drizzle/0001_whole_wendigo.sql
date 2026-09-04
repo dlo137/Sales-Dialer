@@ -1,0 +1,1 @@
+ALTER TABLE `dialing_sessions` ADD `city_filter` text;

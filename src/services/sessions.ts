@@ -36,15 +36,39 @@ export function activeSession(listId: number): DialingSession | null {
   );
 }
 
+/**
+ * The cities a session is restricted to, or null for the whole list.
+ *
+ * Stored as JSON text; anything unparseable is treated as "no restriction"
+ * rather than silently dialing nobody.
+ */
+export function sessionCities(session: DialingSession): string[] | null {
+  if (!session.cityFilter) return null;
+  try {
+    const parsed = JSON.parse(session.cityFilter);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    return parsed.filter((city): city is string => typeof city === "string");
+  } catch {
+    return null;
+  }
+}
+
 /** Resume the list's open session, or start a new one. Never duplicates. */
-export function startOrResumeSession(listId: number, dialingMode?: string): DialingSession {
+export function startOrResumeSession(
+  listId: number,
+  dialingMode?: string,
+  cities?: string[] | null,
+): DialingSession {
   const db = getDb();
   const now = Math.floor(Date.now() / 1000);
   const existing = activeSession(listId);
+  // undefined leaves an existing session's filter alone; null clears it.
+  const cityFilter = cities === undefined ? undefined : cities?.length ? JSON.stringify(cities) : null;
 
   if (existing) {
     const updates: Record<string, unknown> = { status: "active", updatedAt: now };
     if (dialingMode) updates.dialingMode = dialingMode;
+    if (cityFilter !== undefined) updates.cityFilter = cityFilter;
     return (
       db
         .update(dialingSessions)
@@ -62,6 +86,7 @@ export function startOrResumeSession(listId: number, dialingMode?: string): Dial
       listId,
       status: "active",
       dialingMode: mode,
+      cityFilter: cityFilter ?? null,
       startedAt: now,
       createdAt: now,
       updatedAt: now,
@@ -123,6 +148,7 @@ export function moveToNextLead(sessionId: number, advance = true): LeadRow | nul
   const next = getNextEligibleLead({
     listId: session.listId,
     excludeLeadId: advance ? session.currentLeadId : null,
+    cities: sessionCities(session),
   });
 
   setCurrentLead(sessionId, next?.id ?? null);
@@ -183,17 +209,17 @@ export function sessionStats(sessionId: number): SessionStats {
     noAnswers: row?.noAnswers ?? 0,
     interested: row?.interested ?? 0,
     sales: row?.sales ?? 0,
-    remaining: countRemaining(session.listId),
-    readyNow: countReadyNow(session.listId),
+    remaining: countRemaining(session.listId, sessionCities(session)),
+    readyNow: countReadyNow(session.listId, undefined, sessionCities(session)),
     averageDurationSeconds: Math.round(row?.avgDuration ?? 0),
-    nextRetryAt: nextRetryAvailableAt(session.listId),
+    nextRetryAt: nextRetryAvailableAt(session.listId, undefined, sessionCities(session)),
   };
 }
 
 export function queuePreview(sessionId: number, limit = 12): LeadRow[] {
   const session = getSession(sessionId);
   if (!session) return [];
-  return getQueuePreview(session.listId, limit).map(decorate);
+  return getQueuePreview(session.listId, limit, undefined, sessionCities(session)).map(decorate);
 }
 
 /** Everything the dialer screen needs, in one round trip. */

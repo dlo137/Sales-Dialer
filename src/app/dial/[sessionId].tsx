@@ -1,11 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { router, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   AppState,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -26,9 +27,19 @@ import {
   StatusBadge,
   Title,
 } from "@/components/ui";
+import { ActiveCallModal } from "@/components/ActiveCallModal";
 import { FollowUpModal } from "@/components/FollowUpModal";
 import { OUTCOME_LIST, TEMPERATURES, type Outcome, type Temperature } from "@/lib/dialing/outcomes";
-import { formatDateTime, formatDuration, formatRelative, formatTimer, titleCase } from "@/lib/format";
+import {
+  addressLines,
+  formatAddress,
+  formatDateTime,
+  formatDuration,
+  formatRelative,
+  formatTimer,
+  titleCase,
+} from "@/lib/format";
+import { describeCallProvider, getCallProvider } from "@/lib/calling";
 import { useQuery } from "@/lib/use-query";
 import {
   cancelAttempt,
@@ -81,7 +92,12 @@ export default function DialerScreen() {
   const [note, setNote] = useState("");
   const [countdown, setCountdown] = useState<number | null>(null);
   const [followUpOpen, setFollowUpOpen] = useState(false);
+  /** Set when the user sends the call sheet away without hanging up. */
+  const [callSheetHidden, setCallSheetHidden] = useState(false);
   const dialingRef = useRef(false);
+
+  // Which provider carries the call is fixed for the life of the binary.
+  const callProvider = useMemo(() => describeCallProvider(), []);
 
   const lead = snapshot?.currentLead ?? null;
   const session = snapshot?.session ?? null;
@@ -124,6 +140,15 @@ export default function DialerScreen() {
     }
   }, [snapshot]);
 
+  // Twilio reports Ringing/Connected by writing to the attempt row, and the
+  // screen has no other way to hear about it, so poll while the sheet is up.
+  const callSheetOpen = callProvider.inApp && Boolean(liveAttempt) && !callSheetHidden;
+  useEffect(() => {
+    if (!callSheetOpen) return;
+    const timer = setInterval(refresh, 1000);
+    return () => clearInterval(timer);
+  }, [callSheetOpen, refresh]);
+
   // Re-read when the app comes back from the dialer, so the screen is current
   // the moment the user returns.
   useEffect(() => {
@@ -159,6 +184,7 @@ export default function DialerScreen() {
       const started = result as CallStarted;
       setLiveAttempt({ id: started.attempt.id, startedAt: started.attempt.startedAt ?? Math.floor(Date.now() / 1000) });
       setElapsed(0);
+      setCallSheetHidden(false);
       refresh();
     },
     [lead, sessionId, refresh, haptic, liveAttempt],
@@ -296,6 +322,17 @@ export default function DialerScreen() {
   }
 
   const attemptNumber = lead ? Math.min(lead.attemptCount + (liveAttempt ? 0 : 1), settings.maxAttempts) : 0;
+  const leadAddress = lead ? formatAddress(lead) : "";
+  const addressBlock = lead ? addressLines(lead) : [];
+
+  function openMap() {
+    if (!leadAddress) return;
+    void Linking.openURL(
+      Platform.OS === "ios"
+        ? `https://maps.apple.com/?q=${encodeURIComponent(leadAddress)}`
+        : `geo:0,0?q=${encodeURIComponent(leadAddress)}`,
+    );
+  }
 
   return (
     <View style={[s.screen, { paddingTop: insets.top }]}>
@@ -355,6 +392,33 @@ export default function DialerScreen() {
           contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xxl }}
           keyboardShouldPersistTaps="handled"
         >
+          {/* Falling back to the phone app is deliberate, but silently doing
+            * it looks identical to a broken build, so say so where the call
+            * is placed. The module list is what tells the two apart. */}
+          {!callProvider.inApp ? (
+            <Pressable
+              onPress={() =>
+                Alert.alert(
+                  "Calls are leaving the app",
+                  `${callProvider.reason}
+
+Native modules loaded: ${callProvider.nativeModuleCount}
+Twilio-named modules: ${
+                    callProvider.twilioModules.length > 0
+                      ? callProvider.twilioModules.join(", ")
+                      : "none"
+                  }`,
+                )
+              }
+              style={s.providerBanner}
+            >
+              <Ionicons name="warning-outline" size={16} color={colors.warning} />
+              <Body style={{ flex: 1, fontSize: 12, color: colors.warning }}>
+                In-app calling is off — calls hand off to the phone app. Tap for details.
+              </Body>
+            </Pressable>
+          ) : null}
+
           {/* Lead — stays mounted through the whole call */}
           <View style={s.leadPanel}>
             <View style={s.leadHeaderRow}>
@@ -379,6 +443,34 @@ export default function DialerScreen() {
                 <Body muted style={{ fontSize: 14, marginTop: 2, ...type.tabular }}>
                   Alt · {lead.phoneSecondaryDisplay}
                 </Body>
+              </Pressable>
+            ) : null}
+
+            {/* Where they are. Worth having in front of you mid-call, and
+              * tapping opens it in the phone's maps app for directions. */}
+            {addressBlock.length > 0 ? (
+              <Pressable onPress={openMap} hitSlop={6}>
+                <View style={s.addressRow}>
+                  <Ionicons
+                    name="location-outline"
+                    size={14}
+                    color={colors.textFaint}
+                    style={{ marginTop: 3 }}
+                  />
+                  <View style={{ flex: 1 }}>
+                    {addressBlock.map((line, i) => (
+                      <Body
+                        key={line}
+                        muted={i === 0}
+                        faint={i > 0}
+                        style={{ fontSize: 14 }}
+                        numberOfLines={2}
+                      >
+                        {line}
+                      </Body>
+                    ))}
+                  </View>
+                </View>
               </Pressable>
             ) : null}
 
@@ -621,6 +713,23 @@ export default function DialerScreen() {
         </ScrollView>
       )}
 
+      <ActiveCallModal
+        visible={callSheetOpen}
+        lead={lead}
+        elapsed={elapsed}
+        providerStatus={snapshot?.activeAttempt?.providerStatus}
+        answeredAt={snapshot?.activeAttempt?.answeredAt}
+        onHide={() => setCallSheetHidden(true)}
+        onHangUp={() => {
+          // Hang up the audio but keep the attempt: the disposition bar on the
+          // dialer is what closes it out.
+          void getCallProvider().endCall();
+          setCallSheetHidden(true);
+          haptic(Haptics.ImpactFeedbackStyle.Medium);
+          refresh();
+        }}
+      />
+
       <FollowUpModal
         visible={followUpOpen}
         initial={lead?.followUpAt ?? null}
@@ -648,6 +757,18 @@ const s = StyleSheet.create({
   },
   iconButton: { padding: 4 },
 
+  providerBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.warning,
+    backgroundColor: colors.surfaceMuted,
+  },
   leadPanel: {
     padding: spacing.lg,
     backgroundColor: colors.surface,
@@ -655,6 +776,7 @@ const s = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   leadHeaderRow: { flexDirection: "row", alignItems: "flex-start", gap: spacing.sm },
+  addressRow: { flexDirection: "row", alignItems: "flex-start", gap: 6, marginTop: 4 },
   phone: {
     fontSize: 24,
     fontWeight: "700",

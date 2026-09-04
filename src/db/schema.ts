@@ -176,6 +176,13 @@ export const dialingSessions = sqliteTable(
     /** manual | continuous | fast */
     dialingMode: text("dialing_mode").notNull().default("manual"),
 
+    /**
+     * JSON array of cities this session is restricted to, or NULL for the whole
+     * list. Stored on the session rather than held in the screen so a resumed
+     * session keeps dialing the same subset the user chose.
+     */
+    cityFilter: text("city_filter"),
+
     createdAt: integer("created_at").notNull().default(now),
     updatedAt: integer("updated_at").notNull().default(now),
   },

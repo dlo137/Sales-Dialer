@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, isNotNull, like, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type Lead } from "@/db/schema";
+import { cityPredicate } from "@/lib/dialing/engine";
 import { DEFAULT_TEMPERATURE, TERMINAL_STATUS_SQL } from "@/lib/dialing/outcomes";
 import { formatPhoneForDisplay, parsePhone, phoneSearchKey } from "@/lib/phone";
 import type { LeadFieldsInput, LeadQuery } from "@/services/types";
@@ -132,6 +133,7 @@ export function queryLeads(listId: number, query: LeadQuery): LeadPage {
     eq(leads.isArchived, false),
     searchPredicate(query.search ?? ""),
     filterPredicate(query.filter, maxAttempts),
+    cityPredicate(query.cities),
   );
 
   const total =
@@ -333,5 +335,23 @@ export function allLeadsForExport(listId: number) {
     .from(leads)
     .where(eq(leads.listId, listId))
     .orderBy(asc(leads.id))
+    .all();
+}
+
+/**
+ * Distinct cities in a list with their lead counts, commonest first.
+ *
+ * Counted in SQL rather than by reading the list into memory: an imported list
+ * runs to tens of thousands of rows, and this feeds a picker that opens on
+ * every visit to the screen.
+ */
+export function citiesForList(listId: number): { city: string; count: number }[] {
+  const normalized = sql<string>`TRIM(COALESCE(${leads.city}, ''))`;
+  return getDb()
+    .select({ city: normalized, count: sql<number>`count(*)` })
+    .from(leads)
+    .where(and(eq(leads.listId, listId), eq(leads.isArchived, false)))
+    .groupBy(normalized)
+    .orderBy(desc(sql`count(*)`), asc(normalized))
     .all();
 }

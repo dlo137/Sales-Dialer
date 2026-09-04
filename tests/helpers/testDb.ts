@@ -15,13 +15,20 @@ import * as schema from "@/db/schema";
 const sqlite = new Database(":memory:");
 sqlite.pragma("foreign_keys = ON");
 
-const migration = fs.readFileSync(
-  path.join(process.cwd(), "drizzle", "0000_init.sql"),
-  "utf8",
-);
-for (const statement of migration.split("--> statement-breakpoint")) {
-  const sql = statement.trim();
-  if (sql) sqlite.exec(sql);
+// Every migration, in journal order — not just the initial one. The device
+// applies the whole journal at launch, so pinning this to 0000 would let the
+// test schema drift silently the moment a column is added.
+const drizzleDir = path.join(process.cwd(), "drizzle");
+const journal = JSON.parse(
+  fs.readFileSync(path.join(drizzleDir, "meta", "_journal.json"), "utf8"),
+) as { entries: { idx: number; tag: string }[] };
+
+for (const entry of [...journal.entries].sort((a, b) => a.idx - b.idx)) {
+  const migration = fs.readFileSync(path.join(drizzleDir, `${entry.tag}.sql`), "utf8");
+  for (const statement of migration.split("--> statement-breakpoint")) {
+    const sql = statement.trim();
+    if (sql) sqlite.exec(sql);
+  }
 }
 
 const database = drizzle(sqlite, { schema });

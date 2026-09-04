@@ -1,4 +1,5 @@
 import JSZip from "jszip";
+import { startTrace, type Trace } from "@/lib/debug";
 
 /**
  * A small XLSX reader.
@@ -55,106 +56,291 @@ function columnIndex(ref: string): number {
   return index - 1;
 }
 
-function parseSharedStrings(xml: string | null): string[] {
-  if (!xml) return [];
-  const items: string[] = [];
-  const re = /<si>([\s\S]*?)<\/si>/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(xml)) !== null) {
-    items.push(textOf(match[1]));
+type SharedStrings = {
+  get(index: number): string;
+  total: number;
+  decoded(): number;
+};
+
+/**
+ * An index over the shared string table, decoded on demand.
+ *
+ * The table is workbook-wide: it holds every distinct string in the file, so a
+ * large workbook carries megabytes of it while the one sheet being imported
+ * may reference only a handful. Recording where each <si> begins and ends is a
+ * plain substring scan that allocates nothing, and the decode — which builds a
+ * JS string per entry — is deferred until a cell actually asks for that index.
+ *
+ * Only <si> elements with a closing tag are counted, which is what the sheet's
+ * own indexes are numbered against.
+ */
+function sharedStringTable(xml: string | null): SharedStrings {
+  if (!xml) return { get: () => "", total: 0, decoded: () => 0 };
+
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let at = 0;
+  for (;;) {
+    const open = xml.indexOf("<si>", at);
+    if (open === -1) break;
+    const close = xml.indexOf("</si>", open + 4);
+    if (close === -1) break;
+    starts.push(open + 4);
+    ends.push(close);
+    at = close + 5;
   }
-  return items;
+
+  const cache = new Map<number, string>();
+  return {
+    total: starts.length,
+    decoded: () => cache.size,
+    get(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= starts.length) return "";
+      const hit = cache.get(index);
+      if (hit !== undefined) return hit;
+      const value = textOf(xml.slice(starts[index], ends[index]));
+      cache.set(index, value);
+      return value;
+    },
+  };
 }
 
-/** The first worksheet, resolved through the workbook relationships. */
-async function firstSheet(zip: JSZip): Promise<{ xml: string; name: string } | null> {
+/** Every worksheet, in workbook order, resolved through the relationships. */
+async function listSheets(zip: JSZip): Promise<{ name: string; path: string }[]> {
   const workbookXml = await zip.file("xl/workbook.xml")?.async("string");
+  if (!workbookXml) return [];
   const relsXml = await zip.file("xl/_rels/workbook.xml.rels")?.async("string");
 
-  let name = "Sheet1";
-  let target: string | null = null;
-
-  if (workbookXml) {
-    const sheetMatch = /<sheet\b[^>]*\/?>/i.exec(workbookXml);
-    if (sheetMatch) {
-      name = decodeXml(/name="([^"]*)"/i.exec(sheetMatch[0])?.[1] ?? name);
-      const rid = /r:id="([^"]*)"/i.exec(sheetMatch[0])?.[1];
-      if (rid && relsXml) {
-        const relMatch = new RegExp(`<Relationship\\b[^>]*Id="${rid}"[^>]*>`, "i").exec(relsXml);
-        const rawTarget = relMatch ? /Target="([^"]*)"/i.exec(relMatch[0])?.[1] : null;
-        if (rawTarget) {
-          target = rawTarget.startsWith("/")
-            ? rawTarget.slice(1)
-            : `xl/${rawTarget.replace(/^\.\//, "")}`;
-        }
-      }
+  const targets = new Map<string, string>();
+  if (relsXml) {
+    const relRe = /<Relationship\b[^>]*>/gi;
+    let rel: RegExpExecArray | null;
+    while ((rel = relRe.exec(relsXml)) !== null) {
+      const id = /Id="([^"]*)"/i.exec(rel[0])?.[1];
+      const raw = /Target="([^"]*)"/i.exec(rel[0])?.[1];
+      if (!id || !raw) continue;
+      targets.set(id, raw.startsWith("/") ? raw.slice(1) : `xl/${raw.replace(/^\.\//, "")}`);
     }
   }
 
-  const candidates = [target, "xl/worksheets/sheet1.xml"].filter(Boolean) as string[];
-  for (const path of candidates) {
-    const xml = await zip.file(path)?.async("string");
-    if (xml) return { xml, name };
+  const sheets: { name: string; path: string }[] = [];
+  const sheetRe = /<sheet\b[^>]*\/?>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = sheetRe.exec(workbookXml)) !== null) {
+    const name = decodeXml(/name="([^"]*)"/i.exec(match[0])?.[1] ?? `Sheet${sheets.length + 1}`);
+    const rid = /r:id="([^"]*)"/i.exec(match[0])?.[1];
+    const path = rid ? targets.get(rid) : undefined;
+    if (path) sheets.push({ name, path });
   }
-
-  // Last resort: whichever worksheet the archive happens to contain.
-  const any = zip.file(/xl\/worksheets\/.*\.xml$/)[0];
-  if (any) return { xml: await any.async("string"), name };
-  return null;
+  return sheets;
 }
 
-export type SheetMatrix = { rows: string[][]; sheetName: string };
+/**
+ * Rows read from one worksheet before the reader stops.
+ *
+ * A lead list runs to thousands of rows. A worksheet running to hundreds of
+ * thousands is formatting debris or a system export that was never meant to be
+ * dialled, and reading it whole costs more memory than the phone has.
+ */
+export const MAX_ROWS = 50_000;
 
-export async function parseXlsx(data: Uint8Array): Promise<SheetMatrix> {
-  const zip = await JSZip.loadAsync(data);
-  const sheet = await firstSheet(zip);
-  if (!sheet) throw new Error("This workbook has no readable sheets.");
+/** Guard on a partial row held between chunks; one row cannot exceed this. */
+const MAX_PENDING = 4_000_000;
 
-  const shared = parseSharedStrings(
-    (await zip.file("xl/sharedStrings.xml")?.async("string")) ?? null,
-  );
+/** JSZip exposes internalStream at runtime but omits it from its typings. */
+type StringStream = {
+  on(event: "data", callback: (chunk: string) => void): StringStream;
+  on(event: "end", callback: () => void): StringStream;
+  on(event: "error", callback: (error: Error) => void): StringStream;
+  resume(): StringStream;
+  pause(): StringStream;
+};
 
-  const rows: string[][] = [];
-  const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
-  const cellRe = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
+type StreamableFile = { internalStream(type: "string"): StringStream };
 
-  let rowMatch: RegExpExecArray | null;
-  while ((rowMatch = rowRe.exec(sheet.xml)) !== null) {
-    const cells: string[] = [];
-    let cellMatch: RegExpExecArray | null;
-    cellRe.lastIndex = 0;
+const CELL_RE = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
 
-    while ((cellMatch = cellRe.exec(rowMatch[1])) !== null) {
-      const attrs = cellMatch[1] ?? "";
-      const body = cellMatch[2] ?? "";
-      const ref = /r="([A-Z]+\d+)"/i.exec(attrs)?.[1];
-      const cellType = /t="([^"]*)"/i.exec(attrs)?.[1] ?? "n";
+/** The cell values of one row, from the XML between <row ...> and </row>. */
+function parseCells(inner: string, shared: SharedStrings): string[] {
+  const cells: string[] = [];
+  let match: RegExpExecArray | null;
+  CELL_RE.lastIndex = 0;
 
-      let value = "";
-      if (cellType === "s") {
-        const index = Number(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? "");
-        value = shared[index] ?? "";
-      } else if (cellType === "inlineStr") {
-        value = textOf(body);
-      } else if (cellType === "b") {
-        value = /<v>1<\/v>/.test(body) ? "TRUE" : "FALSE";
-      } else {
-        // Numbers, dates and cached formula results all live in <v>.
-        value = decodeXml(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? "");
-      }
+  while ((match = CELL_RE.exec(inner)) !== null) {
+    const attrs = match[1] ?? "";
+    const body = match[2] ?? "";
+    const ref = /r="([A-Z]+\d+)"/i.exec(attrs)?.[1];
+    const cellType = /t="([^"]*)"/i.exec(attrs)?.[1] ?? "n";
 
-      // Empty cells are omitted from the XML, so pad by column reference to
-      // keep every value under its own header.
-      const index = ref ? columnIndex(ref) : cells.length;
-      while (cells.length < index) cells.push("");
-      cells[index] = value.trim();
+    let value = "";
+    if (cellType === "s") {
+      const index = Number(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? "");
+      value = shared.get(index);
+    } else if (cellType === "inlineStr") {
+      value = textOf(body);
+    } else if (cellType === "b") {
+      value = /<v>1<\/v>/.test(body) ? "TRUE" : "FALSE";
+    } else {
+      // Numbers, dates and cached formula results all live in <v>.
+      value = decodeXml(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? "");
     }
 
-    rows.push(cells);
+    // Empty cells are omitted from the XML, so pad by column reference to
+    // keep every value under its own header.
+    //
+    // Blank cells are never materialized. Real workbooks routinely carry a
+    // stray formatting-only cell far to the right of the data (a stale
+    // border, a cleared column); padding up to one out at XFD would put
+    // 16,383 empty strings in every row and, once the header row is read,
+    // 16,384 columns into the mapping UI.
+    const trimmed = value.trim();
+    if (!ref) {
+      // No column reference, so position is implied by document order and
+      // the slot has to be kept even when it is blank.
+      cells.push(trimmed);
+      continue;
+    }
+    if (trimmed === "") continue;
+
+    const index = columnIndex(ref);
+    while (cells.length < index) cells.push("");
+    cells[index] = trimmed;
   }
 
-  const nonEmpty = rows.filter((row) => row.some((cell) => cell !== ""));
-  if (nonEmpty.length === 0) throw new Error("That sheet appears to be empty.");
+  return cells;
+}
 
-  return { rows: nonEmpty, sheetName: sheet.name };
+/**
+ * Rows from one worksheet, read as the archive inflates it.
+ *
+ * The worksheet is the largest part of a workbook by far — a real one reached
+ * 99MB of XML, which is ~198MB once held as a JS string, on top of the zip
+ * still in memory. Rows are parsed out of each chunk and the chunk dropped, so
+ * what is retained is the rows themselves rather than the document they came
+ * from, and reading stops as soon as `limit` rows are in hand.
+ */
+function readSheetRows(
+  file: StreamableFile,
+  shared: SharedStrings,
+  limit: number,
+): Promise<{ rows: string[][]; truncated: boolean }> {
+  return new Promise((resolve, reject) => {
+    const rows: string[][] = [];
+    let pending = "";
+    let truncated = false;
+    let settled = false;
+
+    const stream = file.internalStream("string");
+
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ rows, truncated });
+    };
+
+    stream.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+
+    stream.on("end", settle);
+
+    stream.on("data", (chunk) => {
+      if (settled) return;
+      pending += chunk;
+
+      let cursor = 0;
+      for (;;) {
+        const close = pending.indexOf("</row>", cursor);
+        if (close === -1) break;
+
+        const open = pending.lastIndexOf("<row", close);
+        if (open !== -1) {
+          const gt = pending.indexOf(">", open);
+          if (gt !== -1 && gt < close) rows.push(parseCells(pending.slice(gt + 1, close), shared));
+        }
+
+        cursor = close + "</row>".length;
+        if (rows.length >= limit) {
+          truncated = true;
+          break;
+        }
+      }
+
+      pending = cursor > 0 ? pending.slice(cursor) : pending;
+
+      if (truncated) {
+        stream.pause();
+        settle();
+        return;
+      }
+
+      // Anything before the last "<row" can never complete a row, and must not
+      // accumulate across a sheet this size.
+      if (pending.length > MAX_PENDING) {
+        const keep = pending.lastIndexOf("<row");
+        pending = keep === -1 ? "" : pending.slice(keep);
+      }
+    });
+
+    stream.resume();
+  });
+}
+
+export type SheetMatrix = { rows: string[][]; sheetName: string; truncated: boolean };
+
+export async function parseXlsx(data: Uint8Array): Promise<SheetMatrix> {
+  const trace = startTrace("xlsx");
+  trace("start", { bytes: data.length });
+
+  const zip = await JSZip.loadAsync(data);
+  trace("unzipped", { entries: Object.keys(zip.files).length });
+
+  // Read before the sheets: every string cell resolves through this table.
+  const sharedXml = (await zip.file("xl/sharedStrings.xml")?.async("string")) ?? null;
+  trace("sharedStrings read", { chars: sharedXml?.length ?? 0 });
+
+  const shared = sharedStringTable(sharedXml);
+  trace("sharedStrings indexed", { total: shared.total });
+
+  let candidates = await listSheets(zip);
+  if (candidates.length === 0) {
+    // A workbook without usable relationships: take the worksheets as they lie.
+    candidates = zip
+      .file(/xl\/worksheets\/.*\.xml$/)
+      .map((entry, index) => ({ name: `Sheet${index + 1}`, path: entry.name }));
+  }
+
+  let fallback: SheetMatrix | null = null;
+
+  for (const sheet of candidates) {
+    const entry = zip.file(sheet.path);
+    if (!entry) continue;
+
+    const { rows, truncated } = await readSheetRows(
+      entry as unknown as StreamableFile,
+      shared,
+      MAX_ROWS,
+    );
+    const populated = rows.filter((row) => row.some((cell) => cell !== ""));
+    trace("sheet scanned", {
+      name: sheet.name,
+      rows: populated.length,
+      truncated,
+      sharedDecoded: shared.decoded(),
+    });
+
+    // A header plus at least one row. Workbooks routinely lead with a cover or
+    // a leftover empty tab, and importing that yields "no data rows" while the
+    // real table sits one sheet over.
+    if (populated.length >= 2) return { rows: populated, sheetName: sheet.name, truncated };
+    if (!fallback) fallback = { rows: populated, sheetName: sheet.name, truncated };
+  }
+
+  // Nothing had data. Return the first readable sheet anyway so the existing
+  // empty-file errors still describe what happened.
+  if (fallback && fallback.rows.length > 0) return fallback;
+  if (fallback) throw new Error("That sheet appears to be empty.");
+  throw new Error("This workbook has no readable sheets.");
 }

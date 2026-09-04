@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { Linking } from "react-native";
+import { Linking, Platform } from "react-native";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
@@ -18,7 +18,7 @@ import {
   Title,
 } from "@/components/ui";
 import { OUTCOME_LIST, TEMPERATURES, type Temperature } from "@/lib/dialing/outcomes";
-import { formatDateTime, formatDuration, titleCase } from "@/lib/format";
+import { addressLines, formatAddress, formatDateTime, formatDuration, titleCase } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
 import {
   addNote,
@@ -50,7 +50,17 @@ export default function LeadScreen() {
   const { lead, history, notes, settings } = data;
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ fullName: "", company: "", email: "", phonePrimary: "", phoneSecondary: "" });
+  const [form, setForm] = useState({
+    fullName: "",
+    company: "",
+    email: "",
+    phonePrimary: "",
+    phoneSecondary: "",
+    address: "",
+    city: "",
+    state: "",
+    postalCode: "",
+  });
 
   if (!lead) {
     return (
@@ -62,6 +72,18 @@ export default function LeadScreen() {
     );
   }
 
+  const leadAddress = lead ? formatAddress(lead) : "";
+  const addressBlock = lead ? addressLines(lead) : [];
+
+  function openMap() {
+    if (!leadAddress) return;
+    void Linking.openURL(
+      Platform.OS === "ios"
+        ? `https://maps.apple.com/?q=${encodeURIComponent(leadAddress)}`
+        : `geo:0,0?q=${encodeURIComponent(leadAddress)}`,
+    );
+  }
+
   function beginEdit() {
     setForm({
       fullName: lead!.fullName ?? "",
@@ -69,6 +91,10 @@ export default function LeadScreen() {
       email: lead!.email ?? "",
       phonePrimary: lead!.phonePrimaryRaw ?? lead!.phoneDisplay ?? "",
       phoneSecondary: lead!.phoneSecondaryRaw ?? lead!.phoneSecondaryDisplay ?? "",
+      address: lead!.address ?? "",
+      city: lead!.city ?? "",
+      state: lead!.state ?? "",
+      postalCode: lead!.postalCode ?? "",
     });
     setEditing(true);
   }
@@ -80,6 +106,10 @@ export default function LeadScreen() {
       email: form.email.trim() || null,
       phonePrimary: form.phonePrimary.trim() || null,
       phoneSecondary: form.phoneSecondary.trim() || null,
+      address: form.address.trim() || null,
+      city: form.city.trim() || null,
+      state: form.state.trim() || null,
+      postalCode: form.postalCode.trim() || null,
     });
     setEditing(false);
     refresh();
@@ -151,6 +181,38 @@ export default function LeadScreen() {
               autoCapitalize="none"
               keyboardType="email-address"
             />
+            <Label>Address</Label>
+            <Input
+              value={form.address}
+              onChangeText={(v) => setForm((f) => ({ ...f, address: v }))}
+              autoCapitalize="words"
+            />
+            <Label>City</Label>
+            <Input
+              value={form.city}
+              onChangeText={(v) => setForm((f) => ({ ...f, city: v }))}
+              autoCapitalize="words"
+            />
+            {/* State and postcode share a row: both are short, and pairing them
+              * keeps the form from running off the bottom of the sheet. */}
+            <View style={{ flexDirection: "row", gap: spacing.sm }}>
+              <View style={{ flex: 1 }}>
+                <Label>State</Label>
+                <Input
+                  value={form.state}
+                  onChangeText={(v) => setForm((f) => ({ ...f, state: v }))}
+                  autoCapitalize="characters"
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Label>Postal code</Label>
+                <Input
+                  value={form.postalCode}
+                  onChangeText={(v) => setForm((f) => ({ ...f, postalCode: v }))}
+                  autoCapitalize="characters"
+                />
+              </View>
+            </View>
             <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
               <Button label="Save" icon="checkmark" onPress={save} style={{ flex: 1 }} />
               <Button label="Cancel" variant="ghost" onPress={() => setEditing(false)} />
@@ -179,6 +241,35 @@ export default function LeadScreen() {
                 Alt · {lead.phoneSecondaryDisplay}
               </Body>
             ) : null}
+
+            {/* Directly under the number: on a lead sheet the address is the
+              * second thing you reach for, and tapping it opens directions. */}
+            {addressBlock.length > 0 ? (
+              <Pressable onPress={openMap} hitSlop={6}>
+                <View style={s.addressRow}>
+                  <Ionicons
+                    name="location-outline"
+                    size={14}
+                    color={colors.textFaint}
+                    style={{ marginTop: 3 }}
+                  />
+                  <View style={{ flex: 1 }}>
+                    {addressBlock.map((line, i) => (
+                      <Body
+                        key={line}
+                        muted={i === 0}
+                        faint={i > 0}
+                        style={{ fontSize: 14 }}
+                        numberOfLines={2}
+                      >
+                        {line}
+                      </Body>
+                    ))}
+                  </View>
+                </View>
+              </Pressable>
+            ) : null}
+
             {lead.email ? (
               <Body muted style={{ fontSize: 14, marginTop: 2 }}>
                 {lead.email}
@@ -407,6 +498,7 @@ const s = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
   },
+  addressRow: { flexDirection: "row", alignItems: "flex-start", gap: 6, marginTop: 4 },
   noteRow: { backgroundColor: colors.surfaceMuted, borderRadius: radius.md, padding: spacing.sm },
   attemptDot: {
     width: 24,
