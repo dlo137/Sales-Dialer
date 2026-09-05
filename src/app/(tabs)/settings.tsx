@@ -141,6 +141,12 @@ export default function SettingsScreen() {
           value={settings.hapticsEnabled}
           onChange={(v) => set("hapticsEnabled", v)}
         />
+        <Toggle
+          label="Call diagnostics"
+          hint="Show each step of a call on the dialer, with timings, to find where one fails"
+          value={settings.callDiagnostics}
+          onChange={(v) => set("callDiagnostics", v)}
+        />
       </Card>
 
       {/* Phone region */}

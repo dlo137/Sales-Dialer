@@ -20,14 +20,26 @@ const EVENTS = {
   Disconnected: "disconnected",
 } as const;
 
+/** Distinct values; only identity matters to the provider. */
+const STATES = {
+  Connected: "state:connected",
+  Connecting: "state:connecting",
+  Disconnected: "state:disconnected",
+  Reconnecting: "state:reconnecting",
+  Ringing: "state:ringing",
+} as const;
+
 /** A stand-in Call whose events the test fires by hand. */
 class FakeCall {
   private handlers = new Map<string, (arg?: unknown) => void>();
   disconnect = vi.fn(async () => undefined);
   constructor(
     private sid: string | undefined = "CA123",
-    private state = "connecting",
+    private state: string = STATES.Connecting,
   ) {}
+  setState(state: string) {
+    this.state = state;
+  }
   on(event: string, handler: (arg?: unknown) => void) {
     this.handlers.set(event, handler);
   }
@@ -65,7 +77,7 @@ async function loadProvider() {
         return currentCall;
       }
     },
-    Call: { Event: EVENTS },
+    Call: { Event: EVENTS, State: STATES },
   } as never);
   return mod;
 }
@@ -197,5 +209,55 @@ describe("a call that connects and then drops", () => {
       EVENTS.Disconnected,
     ]);
     expect(updates.at(-1)?.endedAt).toBeTypeOf("number");
+  });
+});
+
+describe("an event raised before the listeners existed", () => {
+  it("is recovered from the call's own state", async () => {
+    // The real failure this covers: connect() resolves, Twilio raises Ringing
+    // immediately, and the listeners attach a tick too late. The event is gone
+    // — the state is not. Ringback in the earpiece, "Starting call…" on screen.
+    currentCall = new FakeCall("CA999", STATES.Ringing);
+    const { twilioProvider } = await loadProvider();
+
+    const updates: CallStatusUpdate[] = [];
+    const result = await twilioProvider.placeCall({
+      phone: "+14075550142",
+      onStatus: (u) => updates.push(u),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(updates.some((u) => u.providerStatus === EVENTS.Ringing)).toBe(true);
+  });
+
+  it("is recovered when the call is already connected", async () => {
+    currentCall = new FakeCall("CA999", STATES.Connected);
+    const { twilioProvider } = await loadProvider();
+
+    const updates: CallStatusUpdate[] = [];
+    const result = await twilioProvider.placeCall({
+      phone: "+14075550142",
+      onStatus: (u) => updates.push(u),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(updates.find((u) => u.providerStatus === EVENTS.Connected)?.answeredAt).toBeTypeOf(
+      "number",
+    );
+  });
+
+  it("is picked up by the poll when the state changes late", async () => {
+    vi.useFakeTimers();
+    currentCall = new FakeCall("CA999", STATES.Connecting);
+    const { twilioProvider } = await loadProvider();
+
+    const pending = twilioProvider.placeCall({ phone: "+14075550142", onStatus: () => {} });
+    await vi.advanceTimersByTimeAsync(100);
+
+    // No event, just the state moving on, as happens when the emit is missed.
+    currentCall.setState(STATES.Ringing);
+    await vi.advanceTimersByTimeAsync(600);
+
+    await expect(pending).resolves.toMatchObject({ ok: true });
   });
 });

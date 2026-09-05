@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Linking, NativeModules } from "react-native";
 import { getCallProvider, isExpoGo, isTwilioNativeAvailable } from "@/lib/calling";
 import { pretendExpoGo, pretendNativeBuild } from "./helpers/expoConstantsStub";
+import { microphone } from "./helpers/microphone";
+// Imported statically: a dynamic import inside a file that calls vi.mock gets
+// its own module graph, with a second copy of the microphone stub that the
+// test's own handle cannot reach.
+import { twilioProvider } from "@/lib/calling/twilio";
 
 /**
  * Provider selection, against the real selector.
@@ -15,6 +20,14 @@ import { pretendExpoGo, pretendNativeBuild } from "./helpers/expoConstantsStub";
  * back there produced calls that looked placed, counted no attempt, and left
  * nothing in the history.
  */
+
+// The Twilio preflight checks Supabase config before the microphone; these
+// tests are about the later gates, so the earlier one is satisfied here.
+vi.mock("@/lib/supabase", () => ({
+  isSupabaseConfigured: () => true,
+  getSupabase: () => ({}),
+  SupabaseNotConfiguredError: class extends Error {},
+}));
 
 const MODULE_KEY = "TwilioVoiceReactNative";
 
@@ -125,5 +138,41 @@ describe("the Twilio provider in an unsupported environment", () => {
       ok: false,
       code: "twilio_unavailable",
     });
+  });
+});
+
+describe("the microphone gate", () => {
+  beforeEach(() => {
+    linkTwilioModule();
+    microphone.setMicrophonePermission({ granted: true, canAskAgain: true });
+  });
+
+  it("proceeds when permission is already granted, without asking again", async () => {
+    microphone.setMicrophonePermission({ granted: true, canAskAgain: true });
+    await expect(twilioProvider.preflight("+14075550142")).resolves.toEqual({ ok: true });
+    expect(microphone.requestCount).toBe(0);
+  });
+
+  it("asks when permission has not been decided, and proceeds once granted", async () => {
+    microphone.setMicrophonePermission({ granted: false, canAskAgain: true }, true);
+    await expect(twilioProvider.preflight("+14075550142")).resolves.toEqual({ ok: true });
+    expect(microphone.requestCount).toBe(1);
+  });
+
+  it("refuses the call when the microphone is denied", async () => {
+    microphone.setMicrophonePermission({ granted: false, canAskAgain: true }, false);
+    const result = await twilioProvider.preflight("+14075550142");
+    expect(result).toMatchObject({ ok: false, code: "microphone_denied" });
+    // Actionable: it has to say where to turn it back on.
+    if (!result.ok) expect(result.message).toMatch(/Settings/i);
+  });
+
+  it("does not re-prompt when the user has permanently refused", async () => {
+    microphone.setMicrophonePermission({ granted: false, canAskAgain: false }, false);
+    await expect(twilioProvider.preflight("+14075550142")).resolves.toMatchObject({
+      ok: false,
+      code: "microphone_denied",
+    });
+    expect(microphone.requestCount).toBe(0);
   });
 });

@@ -24,6 +24,8 @@ export type AppSettings = {
   phoneRegion: string;
   /** Vibrate on call actions. */
   hapticsEnabled: boolean;
+  /** Record each step of a call attempt and show it on the dialer. */
+  callDiagnostics: boolean;
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -35,11 +37,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fastModeDelay: 2,
   phoneRegion: "US",
   hapticsEnabled: true,
+  callDiagnostics: false,
 };
 
 const KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[];
 
-const BOOLEAN_KEYS: (keyof AppSettings)[] = ["shuffleEnabled", "hapticsEnabled"];
+const BOOLEAN_KEYS: (keyof AppSettings)[] = ["shuffleEnabled", "hapticsEnabled", "callDiagnostics"];
 const STRING_KEYS: (keyof AppSettings)[] = ["dialingMode", "phoneRegion"];
 
 function toStorage(value: unknown): string {
@@ -75,6 +78,7 @@ function sanitize(input: Record<string, unknown>): AppSettings {
     fastModeDelay: clamp(input.fastModeDelay, 0, 60, DEFAULT_SETTINGS.fastModeDelay),
     phoneRegion: /^[A-Z]{2}$/.test(region) ? region : DEFAULT_SETTINGS.phoneRegion,
     hapticsEnabled: Boolean(input.hapticsEnabled),
+    callDiagnostics: Boolean(input.callDiagnostics),
   };
 }
 

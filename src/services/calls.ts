@@ -2,6 +2,7 @@ import { desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type CallAttempt } from "@/db/schema";
 import { getCallProvider, type CallStatusUpdate } from "@/lib/calling";
+import { recordCallStep } from "@/lib/calling/diagnostics";
 import { assertDialable } from "@/lib/dialing/engine";
 import type { Outcome, Temperature } from "@/lib/dialing/outcomes";
 import { resolveAfterAttempt } from "@/lib/dialing/rules";
@@ -130,6 +131,57 @@ function applyCallStatus(attemptId: number, update: CallStatusUpdate): void {
  * Pass the lead on screen as `keepLeadId` so its attempt survives and can
  * still be dispositioned.
  */
+/**
+ * When this launch of the app began.
+ *
+ * An attempt still marked DIALING from before this moment cannot be live: the
+ * provider's handle to the call is module state that died with the previous
+ * process. That makes "started before we did" a precise, safe test for an
+ * abandoned attempt, with no guessing at how long a call might legitimately run.
+ */
+const PROCESS_STARTED_AT = Math.floor(Date.now() / 1000);
+
+/** Nothing is a phone call for this long; a cap for a very long-lived process. */
+const MAX_PLAUSIBLE_CALL_SECONDS = 4 * 60 * 60;
+
+/**
+ * Close attempts that cannot possibly still be running.
+ *
+ * `anyActiveAttempt` blocks a new call whenever any row is DIALING, so a single
+ * orphan — the app force-quit mid-call — used to block calling from every
+ * screen forever. The dialer reaped on mount, but the lead and follow-up
+ * screens never did, so a call from those was refused with "Another call is
+ * still open" and no way out.
+ *
+ * Runs inside `startCall`, so every screen is covered by the one call path.
+ */
+export function reapUnreachableAttempts(): number {
+  const db = getDb();
+  const now = Math.floor(Date.now() / 1000);
+
+  const open = db.select().from(callAttempts).where(eq(callAttempts.callState, "DIALING")).all();
+
+  const dead = open.filter((attempt) => {
+    const started = attempt.startedAt ?? attempt.createdAt ?? 0;
+    return started < PROCESS_STARTED_AT || now - started > MAX_PLAUSIBLE_CALL_SECONDS;
+  });
+
+  for (const attempt of dead) {
+    db.update(callAttempts)
+      .set({
+        callState: "ENDED",
+        endedAt: attempt.endedAt ?? now,
+        durationSeconds:
+          reportedDuration(attempt) ?? (attempt.startedAt ? Math.max(0, now - attempt.startedAt) : 0),
+      })
+      .where(eq(callAttempts.id, attempt.id))
+      .run();
+  }
+
+  if (dead.length > 0) recordCallStep("reaped unreachable attempts", { count: dead.length });
+  return dead.length;
+}
+
 export function reapAbandonedAttempts(keepLeadId?: number): number {
   const db = getDb();
   const open = db
@@ -171,6 +223,10 @@ export async function startCall(params: {
   const db = getDb();
   const { leadId, sessionId, line = "primary" } = params;
 
+  // An attempt left DIALING by a previous launch is not a call in progress,
+  // and must not block this one from any screen.
+  reapUnreachableAttempts();
+
   // Only one call may be out at a time; this is what makes a double-tap safe.
   const existing = anyActiveAttempt();
   if (existing) {
@@ -191,7 +247,10 @@ export async function startCall(params: {
   // Asked before anything is written, so a provider that cannot dial at all
   // costs the lead nothing — the guarantee `Linking.canOpenURL` used to give.
   const provider = getCallProvider();
+  recordCallStep("provider chosen", { provider: provider.name });
+
   const ready = await provider.preflight(phone);
+  recordCallStep("preflight", ready.ok ? { ok: true } : { ok: false, code: ready.code });
   if (!ready.ok) {
     return { ok: false, code: ready.code, message: ready.message };
   }
@@ -216,6 +275,8 @@ export async function startCall(params: {
     phone,
     onStatus: (update) => applyCallStatus(attempt.id, update),
   });
+
+  recordCallStep("placeCall returned", placed.ok ? { ok: true } : { ok: false, code: placed.code });
 
   if (!placed.ok) {
     // The call never started, so this must not consume one of the two attempts.

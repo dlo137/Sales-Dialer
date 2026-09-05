@@ -20,6 +20,9 @@ export default defineConfig({
       // expo-constants is native; off-device the execution environment is faked
       // so both the Expo Go and store-build policies can be tested.
       { find: /^expo-constants$/, replacement: path.resolve(process.cwd(), "tests/helpers/expoConstantsStub.ts") },
+      // expo-audio is native; the microphone answer is faked so the provider's
+      // permission gate can be driven through all three real outcomes.
+      { find: /^expo-audio$/, replacement: path.resolve(process.cwd(), "tests/helpers/expoAudioStub.ts") },
       { find: /^@\//, replacement: path.resolve(process.cwd(), "src") + "/" },
     ],
   },

@@ -15,6 +15,15 @@ import { withSupabase } from "npm:@supabase/server@^1";
  * of the Deno runtime.
  */
 
+/**
+ * Prefix on every trace line, so one call can be followed through the logs.
+ *
+ * What is safe to print: resource SIDs, which are identifiers rather than
+ * credentials, and the identity the grant is issued to. What is never printed:
+ * the API key secret, the signed token, or any Supabase key.
+ */
+const TRACE = "[trace] twilio-token";
+
 /** Tokens are cheap to mint, so they are kept short-lived. */
 const TOKEN_TTL_SECONDS = 60 * 60;
 
@@ -119,6 +128,8 @@ export default {
     // identity. Swap to `["user", "publishable"]` once sign-in exists.
     { auth: "publishable", cors: "default" },
     async (req: Request, ctx: { userClaims?: { sub?: string } | null }): Promise<Response> => {
+      console.log(`${TRACE}: invoked method=${req.method}`);
+
       if (req.method !== "POST") {
         return Response.json({ error: "method_not_allowed" }, { status: 405 });
       }
@@ -135,8 +146,20 @@ export default {
 
       const identity = resolveIdentity(ctx);
 
+      // The TwiML App SID is the link between this token and the Voice URL
+      // Twilio will fetch. If calls never reach twilio-voice, this is the first
+      // thing to compare against the Twilio Console.
+      console.log(
+        `${TRACE}: config ok twimlAppSid=${result.config.TWILIO_TWIML_APP_SID}` +
+          ` accountSid=${result.config.TWILIO_ACCOUNT_SID} identity=${identity}`,
+      );
+
       try {
         const token = await mintAccessToken(result.config, identity);
+        // Length only — never the token itself.
+        console.log(
+          `${TRACE}: token minted length=${token.length} expiresIn=${TOKEN_TTL_SECONDS}s`,
+        );
         return Response.json({ token, identity, expiresIn: TOKEN_TTL_SECONDS });
       } catch (error) {
         // The message only; an access token or key material must never be logged.

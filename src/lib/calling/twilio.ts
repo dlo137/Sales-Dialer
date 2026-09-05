@@ -1,7 +1,9 @@
+import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from "expo-audio";
 import { NativeModules, Platform } from "react-native";
 import { getTwilioAccessToken, TwilioTokenError } from "@/services/twilio";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import { startTrace } from "@/lib/debug";
+import { recordCallStep } from "./diagnostics";
 import type { CallProvider, PlacedCall, PreflightResult, StatusSink } from "./types";
 
 /**
@@ -62,6 +64,8 @@ export type TwilioFailure = {
   stage: string;
   code?: number | string;
   message: string;
+  /** Twilio's Call SID, which looks the call up in Twilio's own logs. */
+  callSid?: string;
 };
 
 let lastFailure: TwilioFailure | null = null;
@@ -70,8 +74,14 @@ export function getLastTwilioFailure(): TwilioFailure | null {
   return lastFailure;
 }
 
-function recordFailure(stage: string, code: number | string | undefined, message: string): void {
-  lastFailure = { at: Date.now(), stage, code, message };
+function recordFailure(
+  stage: string,
+  code: number | string | undefined,
+  message: string,
+  callSid?: string,
+): void {
+  lastFailure = { at: Date.now(), stage, code, message, callSid };
+  recordCallStep("failure", { stage, code, message, callSid });
 }
 
 /**
@@ -173,7 +183,7 @@ function wireEvents(
     activeCall = null;
     const { code, message } = readError(error);
     trace("ConnectFailure", { code, message });
-    recordFailure("connect_failure", code, message);
+    recordFailure("connect_failure", code, message, call.getSid());
 
     report(Call.Event.ConnectFailure, {
       endedAt: nowSeconds(),
@@ -197,7 +207,7 @@ function wireEvents(
     });
 
     // Disconnecting before anything rang means the call never happened.
-    if (detail) recordFailure("disconnected", detail.code, detail.message);
+    if (detail) recordFailure("disconnected", detail.code, detail.message, call.getSid());
     settle({
       ok: false,
       code: `twilio_${detail?.code ?? "disconnected"}`,
@@ -229,11 +239,47 @@ export const twilioProvider: CallProvider = {
       };
     }
 
+    /**
+     * The call carries audio, so the microphone is not optional.
+     *
+     * iOS raises its own prompt when the audio session starts, which is after
+     * the attempt has been counted and far too late to explain anything. Worse,
+     * a single earlier "Don't Allow" makes every later call fail with no audio
+     * and no message. Asking here means a refusal costs the lead nothing and
+     * says what to do about it.
+     */
+    const existing = await getRecordingPermissionsAsync().catch(() => null);
+    let granted = existing?.granted ?? false;
+
+    // Only worth prompting when iOS will actually show one.
+    if (!granted && existing?.canAskAgain !== false) {
+      const asked = await requestRecordingPermissionsAsync().catch(() => null);
+      granted = asked?.granted ?? false;
+    }
+
+    if (!granted) {
+      recordFailure("microphone", "permission_denied", "Microphone permission was not granted");
+      return {
+        ok: false,
+        code: "microphone_denied",
+        message:
+          "Calls need the microphone.\nTurn it on in Settings > Auto Dialer > Microphone, then try again.",
+      };
+    }
+
     return { ok: true };
   },
 
   async placeCall({ phone, onStatus }): Promise<PlacedCall> {
-    const trace = startTrace("twilio");
+    const log = startTrace("twilio");
+
+    // Everything the console trace records also goes to the on-device panel,
+    // so a failure in a store build can be read without a laptop attached.
+    const trace = (step: string, detail?: Record<string, unknown>) => {
+      log(step, detail);
+      recordCallStep(step, detail);
+    };
+
     trace("native available", { available: isTwilioNativeAvailable() });
 
     // Fetched before the attempt is dialed, so a token failure is reported
@@ -285,12 +331,63 @@ export const twilioProvider: CallProvider = {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearInterval(poll);
         trace("settled", { ok: result.ok, code: result.ok ? undefined : result.code });
         resolve(result);
       };
 
+      /**
+       * Read the call's own state, rather than waiting to be told.
+       *
+       * Listeners are attached after `connect()` resolves, so an event raised
+       * in between is emitted to nobody and never arrives — the call rings in
+       * the earpiece while the screen still says it is starting. The state is
+       * authoritative and survives a missed event, so it is checked
+       * immediately and then polled until something is definite.
+       */
+      const checkState = () => {
+        if (settled) return;
+        const { Call } = loadSdk();
+        const state = call.getState();
+
+        if (state === Call.State.Ringing) {
+          trace("state is ringing", { sid: call.getSid() });
+          onStatus({ providerStatus: Call.Event.Ringing, providerCallId: call.getSid() });
+          settle({ ok: true, providerCallId: call.getSid(), providerStatus: Call.Event.Ringing });
+          return;
+        }
+
+        if (state === Call.State.Connected) {
+          trace("state is connected", { sid: call.getSid() });
+          onStatus({
+            providerStatus: Call.Event.Connected,
+            providerCallId: call.getSid(),
+            answeredAt: nowSeconds(),
+          });
+          settle({ ok: true, providerCallId: call.getSid(), providerStatus: Call.Event.Connected });
+          return;
+        }
+
+        if (state === Call.State.Disconnected) {
+          trace("state is disconnected before ringing");
+          settle({
+            ok: false,
+            code: "twilio_disconnected",
+            message: "The call ended before it connected.",
+          });
+        }
+      };
+
+      const poll = setInterval(checkState, 400);
+
       const timer = setTimeout(() => {
-        recordFailure("timeout", undefined, `No ringing within ${RINGING_TIMEOUT_MS / 1000}s`);
+        clearInterval(poll);
+        recordFailure(
+          "timeout",
+          undefined,
+          `No ringing within ${RINGING_TIMEOUT_MS / 1000}s`,
+          call.getSid(),
+        );
         trace("timed out waiting for ringing");
         void call.disconnect().catch(() => undefined);
         activeCall = null;
@@ -303,6 +400,7 @@ export const twilioProvider: CallProvider = {
       }, RINGING_TIMEOUT_MS);
 
       wireEvents(call, onStatus, settle, trace);
+      checkState();
     });
   },
 

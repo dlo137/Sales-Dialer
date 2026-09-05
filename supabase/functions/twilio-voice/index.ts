@@ -14,6 +14,25 @@ import { withSupabase } from "npm:@supabase/server@^1";
  * secrets, touches no database, and cannot itself place a call.
  */
 
+/**
+ * Prefix on every trace line, matching the token function's, so one call can be
+ * followed across both in the log stream.
+ *
+ * Twilio sends no Supabase credential and this endpoint holds no secrets, so
+ * what is printed is Twilio's own request metadata: the Call SID, which is what
+ * ties these lines to Twilio's own call log, plus the numbers involved.
+ */
+const TRACE = "[trace] twilio-voice";
+
+/**
+ * Twilio's request fields that are safe and useful to print.
+ *
+ * `To` is a lead's phone number, so these lines put customer numbers in the log
+ * stream. That is the point here — confirming the right number arrives — but it
+ * is why this is tracing rather than permanent logging.
+ */
+const TRACED_FIELDS = ["CallSid", "AccountSid", "ApplicationSid", "From", "To", "Direction"] as const;
+
 /** E.164: a leading +, a non-zero country digit, then 7-14 more digits. */
 const E164 = /^\+[1-9]\d{7,14}$/;
 
@@ -60,13 +79,15 @@ export default {
     // `verify_jwt = false` in config.toml keeps the platform gate off to match.
     { auth: "none", cors: "disabled" },
     async (req: Request): Promise<Response> => {
+      console.log(`${TRACE}: invoked method=${req.method}`);
+
       if (req.method !== "POST") {
         return reject("Method not allowed.", 405);
       }
 
       const callerId = Deno.env.get("TWILIO_CALLER_ID")?.trim();
       if (!callerId || !E164.test(callerId)) {
-        console.error("twilio-voice: TWILIO_CALLER_ID is missing or not E.164");
+        console.error(`${TRACE}: TWILIO_CALLER_ID is missing or not E.164`);
         return reject("This dialer is not configured.", 500);
       }
 
@@ -77,20 +98,27 @@ export default {
         return reject("Malformed request.", 400);
       }
 
+      // Everything Twilio sent, so a missing or misnamed `To` is obvious.
+      const traced = TRACED_FIELDS.map((field) => `${field}=${form.get(field) ?? "-"}`).join(" ");
+      console.log(`${TRACE}: request ${traced}`);
+      console.log(`${TRACE}: all keys=${[...form.keys()].join(",")}`);
+
       const destination = findDestination(form);
       if (!destination) {
-        // Logged without the raw value, which is a lead's phone number.
-        console.error("twilio-voice: no valid E.164 destination in request");
+        console.error(`${TRACE}: no valid E.164 destination in request`);
         return reject("No valid destination number was supplied.", 400);
       }
+      console.log(`${TRACE}: destination resolved to=${destination} callerId=${callerId}`);
 
       // `answerOnBridge` keeps the caller hearing real ringback until the
       // destination actually answers, rather than Twilio answering immediately.
-      return twiml(
+      const response = twiml(
         `<Dial answerOnBridge="true" callerId="${escapeXml(callerId)}">` +
           `<Number>${escapeXml(destination)}</Number>` +
           `</Dial>`,
       );
+      console.log(`${TRACE}: TwiML returned status=${response.status} dial=${destination}`);
+      return response;
     },
   ),
 };

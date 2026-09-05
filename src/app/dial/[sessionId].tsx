@@ -28,6 +28,7 @@ import {
   Title,
 } from "@/components/ui";
 import { ActiveCallModal } from "@/components/ActiveCallModal";
+import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { FollowUpModal } from "@/components/FollowUpModal";
 import { OUTCOME_LIST, TEMPERATURES, type Outcome, type Temperature } from "@/lib/dialing/outcomes";
 import {
@@ -40,6 +41,7 @@ import {
   titleCase,
 } from "@/lib/format";
 import { describeCallProvider, getCallProvider, getLastTwilioFailure } from "@/lib/calling";
+import { beginCallDiagnostics } from "@/lib/calling/diagnostics";
 import { useQuery } from "@/lib/use-query";
 import {
   cancelAttempt,
@@ -182,11 +184,28 @@ export default function DialerScreen() {
       setCallPhase("starting");
       setLastCallError(null);
       setCallSheetHidden(false);
+      // Resets the log, so the panel always shows this attempt and not the last.
+      beginCallDiagnostics(lead.phoneDisplay || String(lead.id));
 
-      const result = liveAttempt
-        ? await redialCall({ leadId: lead.id, sessionId, line })
-        : await startCall({ leadId: lead.id, sessionId, line });
-      dialingRef.current = false;
+      let result;
+      try {
+        result = liveAttempt
+          ? await redialCall({ leadId: lead.id, sessionId, line })
+          : await startCall({ leadId: lead.id, sessionId, line });
+      } catch (error) {
+        // Anything thrown here used to leave `dialingRef` stuck true, which
+        // made every later tap of CALL return silently — the button simply
+        // stopped working, with no modal and no error.
+        setCallPhase("idle");
+        setCallSheetHidden(true);
+        const detail = error instanceof Error ? error.message : "The call could not be started.";
+        setLastCallError(detail);
+        Alert.alert("Call failed", detail);
+        refresh();
+        return;
+      } finally {
+        dialingRef.current = false;
+      }
 
       if (!result.ok) {
         // The call never started, so nothing may look live. `result.message`
@@ -224,6 +243,10 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     setLiveAttempt(null);
     setElapsed(0);
     setNote("");
+    // Otherwise the next lead inherits the last call's sheet state and the
+    // modal never reappears.
+    setCallPhase("idle");
+    setCallSheetHidden(false);
     refresh();
 
     // Continuous and fast modes queue the next call; manual waits for a tap.
@@ -460,6 +483,8 @@ Twilio-named modules: ${
               </Body>
             </Pressable>
           ) : null}
+
+          {settings.callDiagnostics ? <CallDiagnosticsPanel /> : null}
 
           {/* Lead — stays mounted through the whole call */}
           <View style={s.leadPanel}>
