@@ -33,6 +33,30 @@ type TwilioVoice = InstanceType<TwilioSdk["Voice"]>;
 const RINGING_TIMEOUT_MS = 20_000;
 
 /**
+ * How long to wait for `voice.connect()` itself to come back.
+ *
+ * On iOS the SDK does not connect directly: it asks CallKit to start the call
+ * and only reaches Twilio from CallKit's callback. If CallKit refuses the
+ * transaction the SDK logs it natively and returns nothing — the promise is
+ * neither resolved nor rejected, so an await here hangs for the life of the
+ * process while no call is ever created. This turns that silence into an error.
+ */
+const CONNECT_TIMEOUT_MS = 12_000;
+
+/** Rejects if `work` has not settled in time, so a hung native call surfaces. */
+async function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label)), ms);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
+/**
  * Is the Twilio native module linked into this binary?
  *
  * True in a development build or TestFlight build, false in Expo Go and false
@@ -319,10 +343,16 @@ export const twilioProvider: CallProvider = {
        * sent for compatibility, but `Destination` is what is read.
        */
       trace("voice.connect starting", { paramKeys: "Destination,To" });
-      call = await instance.connect(token, {
-        params: { Destination: phone, To: phone },
-        contactHandle: phone,
-      });
+      call = await withTimeout(
+        instance.connect(token, {
+          params: { Destination: phone, To: phone },
+          contactHandle: phone,
+        }),
+        CONNECT_TIMEOUT_MS,
+        // iOS reaches Twilio only through CallKit; if CallKit refuses to start
+        // the call the SDK logs it and never settles this promise.
+        "voice.connect never returned. On iOS this means CallKit refused to start the call — usually the microphone is blocked, another call is still registered with the system, or CallKit is unavailable on this device.",
+      );
       trace("voice.connect returned");
       trace("returned call SID/state", { sid: call.getSid() ?? null, state: call.getState() ?? null });
     } catch (error) {

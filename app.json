@@ -52,7 +52,7 @@
         "NSMicrophoneUsageDescription": "Auto Dialer uses the microphone so you can speak to leads on calls placed inside the app.",
         "UIBackgroundModes": [
           "audio",
-          "audio"
+          "voip"
         ],
         "ITSAppUsesNonExemptEncryption": false
       }

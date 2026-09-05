@@ -288,3 +288,54 @@ describe("the destination parameter", () => {
     expect(sent?.To).toBe("+14075550142");
   });
 });
+
+describe("a connect that never comes back", () => {
+  it("fails instead of hanging forever", async () => {
+    // The iOS reality this guards: CallKit refuses the transaction, the SDK
+    // logs it natively, and the promise is neither resolved nor rejected. The
+    // call never reaches Twilio and the screen waits for a call that will
+    // never exist.
+    vi.useFakeTimers();
+    const { twilioProvider, __setTwilioSdkForTests } = await import("@/lib/calling/twilio");
+    __setTwilioSdkForTests({
+      Voice: class {
+        connect() {
+          return new Promise(() => {});
+        }
+      },
+      Call: { Event: EVENTS, State: STATES },
+    } as never);
+
+    const pending = twilioProvider.placeCall({ phone: "+14075550142", onStatus: () => {} });
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toMatch(/CallKit/i);
+  }, 30000);
+
+  it("records the stall in diagnostics", async () => {
+    vi.useFakeTimers();
+    const { twilioProvider, __setTwilioSdkForTests } = await import("@/lib/calling/twilio");
+    const { beginCallDiagnostics, getCallDiagnostics } = await import("@/lib/calling/diagnostics");
+    __setTwilioSdkForTests({
+      Voice: class {
+        connect() {
+          return new Promise(() => {});
+        }
+      },
+      Call: { Event: EVENTS, State: STATES },
+    } as never);
+
+    beginCallDiagnostics("+14075550142");
+    const pending = twilioProvider.placeCall({ phone: "+14075550142", onStatus: () => {} });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await pending;
+
+    const steps = getCallDiagnostics().map((s) => s.step);
+    // Entered but never returned: the last connect line is "starting".
+    expect(steps).toContain("voice.connect starting");
+    expect(steps).not.toContain("voice.connect returned");
+    expect(steps).toContain("exception caught");
+  }, 30000);
+});
