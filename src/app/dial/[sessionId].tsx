@@ -40,6 +40,7 @@ import {
   titleCase,
 } from "@/lib/format";
 import { describeCallProvider, getCallProvider, getLastTwilioFailure } from "@/lib/calling";
+import { endingFromMessage } from "@/lib/calling/endings";
 import { useQuery } from "@/lib/use-query";
 import {
   cancelAttempt,
@@ -107,6 +108,8 @@ export default function DialerScreen() {
   /** Which number the next attempt on this lead uses, and why. */
   const [nextLine, setNextLine] = useState<"primary" | "secondary">("primary");
   const [nextReason, setNextReason] = useState<string | null>(null);
+  /** Outcome the dialer recorded on the user's behalf, shown so it is not a surprise. */
+  const [autoOutcome, setAutoOutcome] = useState<string | null>(null);
   const dialingRef = useRef(false);
 
   // Which provider carries the call is fixed for the life of the binary.
@@ -205,6 +208,7 @@ export default function DialerScreen() {
       // attempt and count a new one rather than being rejected as a duplicate.
       setCallPhase("starting");
       setLastCallError(null);
+      setAutoOutcome(null);
 
       let result;
       try {
@@ -323,6 +327,40 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     },
     [liveAttempt, note, elapsed, advance, haptic, stayOnLead],
   );
+
+  /**
+   * Record the obvious outcome so unattended dialing keeps moving.
+   *
+   * Continuous and Fast are meant to run without a tap between calls, but the
+   * queue only advances once an outcome exists — so a call nobody answered
+   * used to stop the session dead, waiting for someone to press "No answer".
+   *
+   * Only where the answer is not a judgement call:
+   *   - never in Manual, which is a person driving,
+   *   - never once they picked up, because what was said is the user's to
+   *     classify,
+   *   - only when Twilio named an ending that maps to one outcome.
+   * Anything else waits, as it did before.
+   */
+  const autoRecorded = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (mode === "manual" || paused) return;
+    if (!liveAttempt || !callEndedAt) return;
+
+    const attempt = snapshot?.activeAttempt;
+    if (attempt?.answeredAt) return;
+    if (autoRecorded.current === liveAttempt.id) return;
+
+    const outcome = endingFromMessage(attempt?.errorMessage)?.suggestedOutcome;
+    if (!outcome) return;
+
+    // Guarded by attempt id: the screen re-reads every second while a call is
+    // up, and this must fire once.
+    autoRecorded.current = liveAttempt.id;
+    setAutoOutcome(outcome);
+    disposition(outcome);
+  }, [mode, paused, liveAttempt, callEndedAt, snapshot?.activeAttempt, disposition]);
 
   function handleOutcome(outcome: Outcome) {
     if (outcome === "follow_up") {
@@ -651,6 +689,7 @@ Twilio-named modules: ${
                 providerStatus={snapshot?.activeAttempt?.providerStatus}
                 answeredAt={snapshot?.activeAttempt?.answeredAt}
                 endedAt={callEndedAt}
+                errorMessage={snapshot?.activeAttempt?.errorMessage}
                 elapsed={elapsed}
                 onRedial={() => void placeCall()}
                 onHangUp={() => {
@@ -699,10 +738,17 @@ Twilio-named modules: ${
 
             {countdown !== null ? (
               <Card style={s.countdownCard}>
-                <Body style={{ color: colors.primary, fontWeight: "600", flex: 1 }}>
-                  {nextLine === "secondary" ? "Alt number in " : "Next call in "}
-                  {countdown}
-                </Body>
+                <View style={{ flex: 1 }}>
+                  <Body style={{ color: colors.primary, fontWeight: "600" }}>
+                    {nextLine === "secondary" ? "Alt number in " : "Next call in "}
+                    {countdown}
+                  </Body>
+                  {autoOutcome ? (
+                    <Body faint style={{ fontSize: 11 }}>
+                      Recorded {autoOutcome.replace("_", " ")} automatically
+                    </Body>
+                  ) : null}
+                </View>
                 <Button label="Now" size="sm" onPress={() => void placeCall(nextLine)} />
                 <Button label="Hold" size="sm" variant="ghost" onPress={() => setCountdown(null)} />
               </Card>

@@ -1,0 +1,1 @@
+CREATE INDEX `call_attempts_state_idx` ON `call_attempts` (`call_state`);

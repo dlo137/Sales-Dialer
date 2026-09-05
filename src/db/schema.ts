@@ -125,6 +125,10 @@ export const callAttempts = sqliteTable(
     index("call_attempts_list_idx").on(t.listId),
     index("call_attempts_session_idx").on(t.sessionId),
     index("call_attempts_created_idx").on(t.createdAt),
+    // The floating call indicator asks "is a call open?" once a second for the
+    // life of the app. Without this it is a full scan of every attempt ever
+    // made, every second, and the common answer is no.
+    index("call_attempts_state_idx").on(t.callState),
     uniqueIndex("call_attempts_provider_call_idx").on(t.providerCallId),
   ],
 );

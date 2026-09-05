@@ -4,6 +4,7 @@ import { callAttempts, leadNotes, leads, type CallAttempt } from "@/db/schema";
 import { getCallProvider, type CallStatusUpdate } from "@/lib/calling";
 import { isPhoneSuppressed } from "@/lib/dialing/engine";
 import { parsePhone } from "@/lib/phone";
+import { decorate } from "@/services/leads";
 import { beginCallDiagnostics, recordCallStep } from "@/lib/calling/diagnostics";
 import { assertDialable } from "@/lib/dialing/engine";
 import type { Outcome, Temperature } from "@/lib/dialing/outcomes";
@@ -641,4 +642,53 @@ export async function dialNumber(
 /** Hang up a quick-dialed call. */
 export async function endQuickDial(): Promise<void> {
   await getCallProvider().endCall();
+}
+
+export type ActiveCallInfo = {
+  attemptId: number;
+  sessionId: number | null;
+  leadId: number;
+  name: string;
+  phoneDisplay: string;
+  startedAt: number;
+  providerStatus: string | null;
+  answeredAt: number | null;
+  endedAt: number | null;
+  errorMessage: string | null;
+  /** "twilio" when the audio is inside the app. */
+  provider: string;
+};
+
+/**
+ * The call currently in progress, whichever screen is on top.
+ *
+ * Read from the attempt row rather than the dialer's state, so leaving the
+ * dialer does not lose the call: the row is the record of what is happening,
+ * and it outlives any screen.
+ */
+export function activeCallSnapshot(): ActiveCallInfo | null {
+  const attempt = anyActiveAttempt();
+  if (!attempt) return null;
+
+  const lead = getDb().select().from(leads).where(eq(leads.id, attempt.leadId)).get();
+  if (!lead) return null;
+
+  const decorated = decorate(lead);
+
+  return {
+    attemptId: attempt.id,
+    sessionId: attempt.sessionId,
+    leadId: lead.id,
+    name: lead.fullName?.trim() || "Unnamed lead",
+    phoneDisplay:
+      attempt.phoneNumber === lead.phoneSecondary
+        ? decorated.phoneSecondaryDisplay
+        : decorated.phoneDisplay,
+    startedAt: attempt.startedAt ?? attempt.createdAt ?? Math.floor(Date.now() / 1000),
+    providerStatus: attempt.providerStatus,
+    answeredAt: attempt.answeredAt,
+    endedAt: attempt.endedAt,
+    errorMessage: attempt.errorMessage,
+    provider: attempt.provider,
+  };
 }

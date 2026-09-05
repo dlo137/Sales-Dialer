@@ -27,3 +27,16 @@ export async function requestRecordingPermissionsAsync(): Promise<Permission> {
   if (grantOnRequest) current = { granted: true, canAskAgain: true };
   return current;
 }
+
+/** Playback stand-in: the ringback module is imported by the call provider. */
+export function createAudioPlayer() {
+  return {
+    loop: false,
+    play() {},
+    pause() {},
+    async seekTo() {},
+    remove() {},
+  };
+}
+
+export async function setAudioModeAsync(): Promise<void> {}

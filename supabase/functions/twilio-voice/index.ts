@@ -43,14 +43,18 @@ const TRACED_FIELDS = ["CallSid", "AccountSid", "ApplicationSid", "From", "To", 
 const RING_SECONDS = 25;
 
 /**
- * Ringback the caller hears while waiting.
+ * Ringback Twilio generates, if any.
  *
- * `answerOnBridge` passes through real carrier ringback when there is any, but
- * plenty of carriers send no early media at all and the caller just hears
- * silence — indistinguishable from a broken call. `ringTone` makes Twilio
- * generate one, so waiting always sounds like waiting.
+ * Off by default: the app plays its own ringback from the moment CALL is
+ * pressed, which also covers the gap before the call reaches a carrier. Two
+ * ringbacks at once is worse than either alone, so Twilio only adds one when
+ * asked.
+ *
+ * Set the TWILIO_RINGTONE secret to a country code (`us`, `gb`, ...) to bring
+ * Twilio's back — no redeploy needed — if the app's own does not come through
+ * the call's audio session.
  */
-const RING_TONE = Deno.env.get("TWILIO_RINGTONE")?.trim() || "us";
+const RING_TONE = Deno.env.get("TWILIO_RINGTONE")?.trim() || null;
 
 /** E.164: a leading +, a non-zero country digit, then 7-14 more digits. */
 const E164 = /^\+[1-9]\d{7,14}$/;
@@ -136,15 +140,16 @@ export default {
       // `answerOnBridge` keeps the parent call unanswered until the far end
       // picks up, so the caller hears ringing rather than silence and billing
       // starts on a real answer.
+      const ringTone = RING_TONE ? ` ringTone="${escapeXml(RING_TONE)}"` : "";
       const response = twiml(
-        `<Dial answerOnBridge="true" timeout="${RING_SECONDS}" ringTone="${escapeXml(RING_TONE)}"` +
+        `<Dial answerOnBridge="true" timeout="${RING_SECONDS}"${ringTone}` +
           ` callerId="${escapeXml(callerId)}">` +
           `<Number>${escapeXml(destination)}</Number>` +
           `</Dial>`,
       );
       console.log(
         `${TRACE}: TwiML returned status=${response.status} dial=${destination}` +
-          ` timeout=${RING_SECONDS}s ringTone=${RING_TONE}`,
+          ` timeout=${RING_SECONDS}s ringTone=${RING_TONE ?? "app"}`,
       );
       return response;
     },

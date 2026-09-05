@@ -4,6 +4,8 @@ import { getTwilioAccessToken, TwilioTokenError } from "@/services/twilio";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import { startTrace } from "@/lib/debug";
 import { recordCallStep } from "./diagnostics";
+import { classifyCallEnding } from "./endings";
+import { startRingback, stopRingback } from "./ringtone";
 import type { CallProvider, PlacedCall, PreflightResult, StatusSink } from "./types";
 
 /**
@@ -169,13 +171,26 @@ const TOKEN_ERROR_HELP: Record<string, string> = {
     "Twilio rejected the access token. The API key is deleted, revoked, or belongs to a different account — create a new Standard API Key and update TWILIO_API_KEY_SID and TWILIO_API_KEY_SECRET.",
 };
 
-/** A code and message in one line, for the attempt row and the UI. */
+/**
+ * A code and message in one line, for the attempt row and the UI.
+ *
+ * The code stays at the front so it can be classified again when read back,
+ * but the words after it are the ones worth reading: most of these codes are
+ * not faults, and Twilio's own phrasing ("Request Terminated") reads like a
+ * breakage when it means nobody answered.
+ */
 function describeError(code: number | string | undefined, message: string): string {
   if (code === undefined) return message;
-  const help = TOKEN_ERROR_HELP[String(code)];
-  return help ? `[${code}] ${message}
 
-${help}` : `[${code}] ${message}`;
+  const help = TOKEN_ERROR_HELP[String(code)];
+  if (help) return `[${code}] ${message}
+
+${help}`;
+
+  const ending = classifyCallEnding(code);
+  return ending.fault
+    ? `[${code}] ${message}`
+    : `[${code}] ${ending.label} — ${ending.detail}`;
 }
 
 /**
@@ -210,6 +225,7 @@ function wireEvents(
   });
 
   call.on(Call.Event.Connected, () => {
+    stopRingback();
     trace("Connected", { sid: call.getSid() });
     report(Call.Event.Connected, { answeredAt: nowSeconds() });
     settle({ ok: true, providerCallId: call.getSid(), providerStatus: Call.Event.Connected });
@@ -226,6 +242,7 @@ function wireEvents(
   });
 
   call.on(Call.Event.ConnectFailure, (error) => {
+    stopRingback();
     activeCall = null;
     const { code, message } = readError(error);
     trace("ConnectFailure", { code, message });
@@ -240,6 +257,7 @@ function wireEvents(
   });
 
   call.on(Call.Event.Disconnected, (error) => {
+    stopRingback();
     activeCall = null;
     const detail = error ? readError(error) : null;
     trace("Disconnected", { code: detail?.code, message: detail?.message });
@@ -386,6 +404,9 @@ export const twilioProvider: CallProvider = {
 
     activeCall = call;
 
+    // Waiting starts now, not when Twilio gets round to saying "ringing".
+    void startRingback();
+
     /**
      * A resolved `connect()` only means a Call object exists — not that the
      * far end is ringing. Wait for Twilio to say which it is, so a call that
@@ -426,6 +447,7 @@ export const twilioProvider: CallProvider = {
         }
 
         if (state === Call.State.Connected) {
+          stopRingback();
           trace("state is connected", { sid: call.getSid() });
           onStatus({
             providerStatus: Call.Event.Connected,
@@ -437,6 +459,7 @@ export const twilioProvider: CallProvider = {
         }
 
         if (state === Call.State.Disconnected) {
+          stopRingback();
           trace("state is disconnected before ringing");
           settle({
             ok: false,
@@ -450,6 +473,7 @@ export const twilioProvider: CallProvider = {
 
       const timer = setTimeout(() => {
         clearInterval(poll);
+        stopRingback();
         recordFailure(
           "timeout",
           undefined,
@@ -473,6 +497,7 @@ export const twilioProvider: CallProvider = {
   },
 
   async endCall(): Promise<void> {
+    stopRingback();
     const call = activeCall;
     activeCall = null;
     if (!call) return;

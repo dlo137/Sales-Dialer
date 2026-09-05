@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import migrations from "../../drizzle/migrations";
+import { FloatingCall } from "@/components/FloatingCall";
 import { getDb } from "@/db";
 import { initSettings } from "@/services/settings";
 import { colors, spacing } from "@/theme";
@@ -68,6 +69,10 @@ export default function RootLayout() {
           options={{ headerShown: false, animation: "slide_from_bottom", gestureEnabled: false }}
         />
       </Stack>
+
+      {/* Outside the navigator on purpose: a call belongs to the app, not to
+        * whichever screen happens to be on top, so it survives navigation. */}
+      <FloatingCall />
     </GestureHandlerRootView>
   );
 }

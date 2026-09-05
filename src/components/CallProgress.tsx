@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { StyleSheet, View } from "react-native";
 import { Body, Button, Card } from "@/components/ui";
+import { endingFromMessage } from "@/lib/calling/endings";
 import { formatTimer } from "@/lib/format";
 import { colors, radius, spacing, type } from "@/theme";
 
@@ -27,6 +28,8 @@ export type CallProgressProps = {
   answeredAt?: number | null;
   /** Set the moment the call dropped. Once present, the call is over. */
   endedAt?: number | null;
+  /** Twilio's reason, as stored on the attempt. */
+  errorMessage?: string | null;
   /** Seconds since the call was placed, frozen by the dialer once it ends. */
   elapsed: number;
   onHangUp: () => void;
@@ -96,16 +99,34 @@ export function CallProgress({
   providerStatus,
   answeredAt,
   endedAt,
+  errorMessage,
   elapsed,
   onHangUp,
   onRedial,
 }: CallProgressProps) {
-  const state = describeState(
+  const base = describeState(
     providerStatus,
     Boolean(answeredAt),
     Boolean(starting),
     Boolean(endedAt),
   );
+
+  /**
+   * A finished call says why it finished.
+   *
+   * Most endings are not faults — no answer, busy, declined — so they read in
+   * those words and in a colour that does not shout, leaving red for something
+   * that genuinely went wrong.
+   */
+  const ending = base.phase === "failed" || base.phase === "ended" ? endingFromMessage(errorMessage) : null;
+  const state = ending
+    ? {
+        phase: base.phase,
+        label: ending.label,
+        detail: ending.detail,
+        tone: ending.fault ? colors.danger : colors.textMuted,
+      }
+    : { phase: base.phase, label: base.label, detail: base.caption, tone: base.tone };
 
   const over = state.phase === "ended" || state.phase === "failed";
 
@@ -125,7 +146,7 @@ export function CallProgress({
         <View style={{ flex: 1 }}>
           <Body style={{ fontSize: 15, fontWeight: "700", color: state.tone }}>{state.label}</Body>
           <Body faint style={{ fontSize: 12 }}>
-            {state.caption}
+            {state.detail}
           </Body>
         </View>
         {/* No clock until the call is real; one ticking on a call that never
