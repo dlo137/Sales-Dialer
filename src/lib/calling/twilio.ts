@@ -305,9 +305,19 @@ export const twilioProvider: CallProvider = {
       const instance = getVoice();
       trace("voice instance created");
 
-      // `To` is read back by the twilio-voice Edge Function to build the
-      // <Dial>. The name has to match what that function looks for.
-      call = await instance.connect(token, { params: { To: phone }, contactHandle: phone });
+      /**
+       * The destination travels as `Destination`, not `To`.
+       *
+       * `To` is one of Twilio's own request parameters. A call from a client
+       * into a TwiML App has no destination number of its own, so Twilio sends
+       * an empty `To` and it overwrites a custom parameter of the same name —
+       * the endpoint then sees `To=` and cannot build the <Dial>. `To` is still
+       * sent for compatibility, but `Destination` is what is read.
+       */
+      call = await instance.connect(token, {
+        params: { Destination: phone, To: phone },
+        contactHandle: phone,
+      });
       trace("voice.connect returned", { state: call.getState(), sid: call.getSid() });
     } catch (error) {
       const { code, message } = readError(error);

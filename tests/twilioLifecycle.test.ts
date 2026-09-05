@@ -261,3 +261,30 @@ describe("an event raised before the listeners existed", () => {
     await expect(pending).resolves.toMatchObject({ ok: true });
   });
 });
+
+describe("the destination parameter", () => {
+  it("is sent under a name Twilio does not reserve", async () => {
+    // `To` is Twilio's own parameter. For a client-originated call it arrives
+    // empty and overwrites a custom parameter of the same name, which is what
+    // left the TwiML endpoint with "To=" and no number to dial.
+    let sent: Record<string, string> | undefined;
+    currentCall = new FakeCall("CA123", STATES.Ringing);
+
+    const { twilioProvider, __setTwilioSdkForTests } = await import("@/lib/calling/twilio");
+    __setTwilioSdkForTests({
+      Voice: class {
+        async connect(_token: string, options: { params?: Record<string, string> }) {
+          sent = options?.params;
+          return currentCall;
+        }
+      },
+      Call: { Event: EVENTS, State: STATES },
+    } as never);
+
+    await twilioProvider.placeCall({ phone: "+14075550142", onStatus: () => {} });
+
+    expect(sent?.Destination).toBe("+14075550142");
+    // Still sent, so a deployed endpoint reading only `To` keeps working.
+    expect(sent?.To).toBe("+14075550142");
+  });
+});

@@ -60,13 +60,17 @@ function reject(message: string, status: number): Response {
 /**
  * Pull the destination out of the request.
  *
- * The app sends its own `To` parameter, but Twilio also sends a standard `To`
- * of its own for client-originated calls, and which one wins is not something
- * to bet the dial path on. So every plausible key is considered and the first
- * value that is actually a phone number is used.
+ * Twilio sends its own `To` for client-originated calls and it is empty, which
+ * is exactly what broke this: a custom parameter also named `To` was replaced
+ * by the empty reserved one. The app now sends `Destination`, which collides
+ * with nothing, and the first key holding a real number wins.
  */
 function findDestination(form: FormData): string | null {
-  for (const key of ["To", "to"]) {
+  // `Destination` first: `To` is a reserved Twilio parameter, and for a
+  // client-originated call Twilio sends its own empty `To` that overwrites any
+  // custom one. The reserved names stay in the list so a client still sending
+  // only `To` — an older build — keeps working.
+  for (const key of ["Destination", "destination", "To", "to"]) {
     const value = form.get(key);
     if (typeof value === "string" && E164.test(value.trim())) return value.trim();
   }
