@@ -28,6 +28,7 @@ import {
   Title,
 } from "@/components/ui";
 import { CallProgress } from "@/components/CallProgress";
+import { CoworkerNotes } from "@/components/CoworkerNotes";
 import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { FollowUpModal } from "@/components/FollowUpModal";
 import { OUTCOME_LIST, TEMPERATURES, type Outcome, type Temperature } from "@/lib/dialing/outcomes";
@@ -683,6 +684,10 @@ Twilio-named modules: ${
 
           {/* Call control */}
           <View style={s.section}>
+            {/* Directly above the button: whether a colleague has already
+              * tried this lead is worth knowing in the second before dialing. */}
+            <CoworkerNotes stored={lead.coworkerNotes} />
+
             {liveAttempt || callPhase !== "idle" ? (
               <CallProgress
                 starting={callPhase === "starting"}

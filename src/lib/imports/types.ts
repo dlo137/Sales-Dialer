@@ -17,6 +17,8 @@ export type ImportRowInput = {
   state: string;
   postalCode: string;
   notes: string;
+  /** Colleagues' own notes, keyed by their initials. Never edited here. */
+  coworkerNotes?: Record<string, string>;
 };
 
 export const EMPTY_IMPORT_ROW: ImportRowInput = {

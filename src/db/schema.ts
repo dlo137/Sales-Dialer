@@ -49,6 +49,16 @@ export const leads = sqliteTable(
 
     notes: text("notes"),
 
+    /**
+     * What colleagues wrote against this lead, as `{ "DW": "na", "AR": "nis" }`.
+     *
+     * A shared call sheet carries a column per person, headed by their
+     * initials, holding their own shorthand. It is their record rather than
+     * this app's, so it is kept verbatim and never parsed into outcomes —
+     * "na" means whatever they meant by it.
+     */
+    coworkerNotes: text("coworker_notes"),
+
     /** hot | warm | cold | unclassified */
     temperature: text("temperature").notNull().default("unclassified"),
     /** See lib/dialing/outcomes.ts: new | attempted | answered | interested | ... */

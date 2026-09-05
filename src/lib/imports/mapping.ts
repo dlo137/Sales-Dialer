@@ -6,6 +6,9 @@
  * every guess is shown to the user for correction before anything is saved.
  */
 
+import { collectCoworkerNotes } from "./coworkers";
+import type { ImportRowInput } from "./types";
+
 export const LEAD_FIELDS = [
   "fullName",
   "firstName",
@@ -278,9 +281,17 @@ export function composeFullName(first: string, last: string, existing?: string):
 export function applyMapping(
   rows: Record<string, unknown>[],
   mapping: ColumnMapping,
-): Record<LeadField, string>[] {
+): ImportRowInput[] {
+  // Headers the mapping has claimed; anything left over may be a colleague's
+  // column rather than junk.
+  const claimed = new Set(
+    Object.entries(mapping)
+      .filter(([, field]) => Boolean(field))
+      .map(([header]) => header),
+  );
+
   return rows.map((row) => {
-    const out = Object.fromEntries(LEAD_FIELDS.map((f) => [f, ""])) as Record<LeadField, string>;
+    const out = Object.fromEntries(LEAD_FIELDS.map((f) => [f, ""])) as unknown as ImportRowInput;
 
     for (const [header, field] of Object.entries(mapping)) {
       if (!field) continue;
@@ -300,6 +311,9 @@ export function applyMapping(
       out.firstName = firstName;
       out.lastName = lastName;
     }
+
+    const coworkerNotes = collectCoworkerNotes(row, claimed);
+    if (Object.keys(coworkerNotes).length > 0) out.coworkerNotes = coworkerNotes;
 
     return out;
   });

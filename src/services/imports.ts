@@ -73,6 +73,11 @@ function toLeadValues(listId: number, row: ImportRowInput, now: number) {
     state: row.state?.trim() || null,
     postalCode: row.postalCode?.trim() || null,
     notes: row.notes?.trim() || null,
+    // Kept as written: this is somebody else's record of the lead.
+    coworkerNotes:
+      row.coworkerNotes && Object.keys(row.coworkerNotes).length > 0
+        ? JSON.stringify(row.coworkerNotes)
+        : null,
     temperature: DEFAULT_TEMPERATURE,
     status: "new",
     createdAt: now,
