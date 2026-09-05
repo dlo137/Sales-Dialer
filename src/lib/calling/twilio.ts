@@ -151,9 +151,31 @@ function readError(error: unknown): { code?: number | string; message: string } 
   return { message: typeof error === "string" ? error : "Twilio reported an unknown error" };
 }
 
+/**
+ * What Twilio's token errors actually mean for this app.
+ *
+ * These all surface as "Authentication failed", which points at the phone when
+ * the problem is always the server: the credentials the token is signed with.
+ * Naming the cause saves the next person the hunt this one took.
+ */
+const TOKEN_ERROR_HELP: Record<string, string> = {
+  "20101": "The access token was rejected. Check TWILIO_API_KEY_SID and TWILIO_API_KEY_SECRET.",
+  "20103": "The access token's issuer or account does not match the API key.",
+  "20104": "The access token expired before the call started.",
+  "20105": "The access token is not valid yet — the server's clock may be ahead.",
+  "20106": "The access token's grants are wrong. Check TWILIO_TWIML_APP_SID.",
+  "20107": "The access token's signature is wrong. TWILIO_API_KEY_SECRET does not match the key.",
+  "20151":
+    "Twilio rejected the access token. The API key is deleted, revoked, or belongs to a different account — create a new Standard API Key and update TWILIO_API_KEY_SID and TWILIO_API_KEY_SECRET.",
+};
+
 /** A code and message in one line, for the attempt row and the UI. */
 function describeError(code: number | string | undefined, message: string): string {
-  return code === undefined ? message : `[${code}] ${message}`;
+  if (code === undefined) return message;
+  const help = TOKEN_ERROR_HELP[String(code)];
+  return help ? `[${code}] ${message}
+
+${help}` : `[${code}] ${message}`;
 }
 
 /**

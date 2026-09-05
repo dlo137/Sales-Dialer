@@ -1,0 +1,1 @@
+ALTER TABLE `dialing_sessions` ADD `skipped_lead_ids` text;

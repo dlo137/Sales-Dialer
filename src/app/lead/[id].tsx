@@ -17,7 +17,7 @@ import {
   StatusBadge,
   Title,
 } from "@/components/ui";
-import { startCall } from "@/services/calls";
+import { nextLineFor, startCall } from "@/services/calls";
 import { OUTCOME_LIST, TEMPERATURES, type Temperature } from "@/lib/dialing/outcomes";
 import { addressLines, formatAddress, formatDateTime, formatDuration, titleCase } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
@@ -94,7 +94,19 @@ export default function LeadScreen() {
    * eligibility, attempt-counting and provider rules as everything else.
    */
   async function call() {
-    const result = await startCall({ leadId });
+    // The same rule the dialer follows: the main number until its attempts are
+    // spent, then the alternate. Calling from here used to always take the
+    // main number, so a lead already tried twice got a third attempt on it.
+    const line = nextLineFor(leadId);
+    if (!line) {
+      Alert.alert(
+        "No attempts left",
+        "Both numbers have been tried. Reset the lead if you need to call again.",
+      );
+      return;
+    }
+
+    const result = await startCall({ leadId, line });
     if (!result.ok) {
       Alert.alert("Cannot call", result.message);
       refresh();
@@ -103,7 +115,8 @@ export default function LeadScreen() {
     refresh();
     Alert.alert(
       "Call started",
-      `Calling ${lead!.phoneDisplay}. Record what happened from the dialer.`,
+      `Calling ${line === "secondary" ? lead!.phoneSecondaryDisplay : lead!.phoneDisplay}.` +
+        " Record what happened from the dialer.",
     );
   }
 

@@ -53,6 +53,36 @@ export function sessionCities(session: DialingSession): string[] | null {
   }
 }
 
+/** Leads passed over in this session. */
+export function sessionSkipped(session: DialingSession): number[] {
+  if (!session.skippedLeadIds) return [];
+  try {
+    const parsed = JSON.parse(session.skippedLeadIds);
+    return Array.isArray(parsed) ? parsed.filter((id): id is number => typeof id === "number") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSkipped(sessionId: number, ids: number[]): void {
+  getDb()
+    .update(dialingSessions)
+    .set({
+      skippedLeadIds: ids.length > 0 ? JSON.stringify(ids) : null,
+      updatedAt: Math.floor(Date.now() / 1000),
+    })
+    .where(eq(dialingSessions.id, sessionId))
+    .run();
+}
+
+/** Pass over a lead, so the queue moves on down the list instead of back. */
+export function skipLead(sessionId: number, leadId: number): void {
+  const session = getSession(sessionId);
+  if (!session) return;
+  const skipped = sessionSkipped(session);
+  if (!skipped.includes(leadId)) writeSkipped(sessionId, [...skipped, leadId]);
+}
+
 /** Resume the list's open session, or start a new one. Never duplicates. */
 export function startOrResumeSession(
   listId: number,
@@ -145,11 +175,27 @@ export function moveToNextLead(sessionId: number, advance = true): LeadRow | nul
     if (current) return decorate(current);
   }
 
-  const next = getNextEligibleLead({
+  const cities = sessionCities(session);
+  const skipped = sessionSkipped(session);
+
+  let next = getNextEligibleLead({
     listId: session.listId,
     excludeLeadId: advance ? session.currentLeadId : null,
-    cities: sessionCities(session),
+    cities,
+    skipLeadIds: skipped,
   });
+
+  // The pass is over once everything left has been skipped. Clear the set and
+  // look again, so a second pass picks those leads up rather than the session
+  // reporting the list finished while people remain uncalled.
+  if (!next && skipped.length > 0) {
+    writeSkipped(sessionId, []);
+    next = getNextEligibleLead({
+      listId: session.listId,
+      excludeLeadId: advance ? session.currentLeadId : null,
+      cities,
+    });
+  }
 
   setCurrentLead(sessionId, next?.id ?? null);
   return next ? decorate(next) : null;

@@ -27,7 +27,7 @@ import {
   StatusBadge,
   Title,
 } from "@/components/ui";
-import { ActiveCallModal } from "@/components/ActiveCallModal";
+import { CallProgress } from "@/components/CallProgress";
 import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { FollowUpModal } from "@/components/FollowUpModal";
 import { OUTCOME_LIST, TEMPERATURES, type Outcome, type Temperature } from "@/lib/dialing/outcomes";
@@ -37,13 +37,13 @@ import {
   formatDateTime,
   formatDuration,
   formatRelative,
-  formatTimer,
   titleCase,
 } from "@/lib/format";
 import { describeCallProvider, getCallProvider, getLastTwilioFailure } from "@/lib/calling";
 import { useQuery } from "@/lib/use-query";
 import {
   cancelAttempt,
+  nextLineFor,
   recordDisposition,
   reapAbandonedAttempts,
   redialCall,
@@ -55,6 +55,7 @@ import { getList } from "@/services/lists";
 import {
   moveToNextLead,
   sessionSnapshot,
+  skipLead,
   setSessionMode,
   setSessionStatus,
 } from "@/services/sessions";
@@ -93,8 +94,6 @@ export default function DialerScreen() {
   const [note, setNote] = useState("");
   const [countdown, setCountdown] = useState<number | null>(null);
   const [followUpOpen, setFollowUpOpen] = useState(false);
-  /** Set when the user sends the call sheet away without hanging up. */
-  const [callSheetHidden, setCallSheetHidden] = useState(false);
   /**
    * Where the call is in its life.
    *
@@ -105,6 +104,9 @@ export default function DialerScreen() {
    */
   const [callPhase, setCallPhase] = useState<"idle" | "starting" | "live">("idle");
   const [lastCallError, setLastCallError] = useState<string | null>(null);
+  /** Which number the next attempt on this lead uses, and why. */
+  const [nextLine, setNextLine] = useState<"primary" | "secondary">("primary");
+  const [nextReason, setNextReason] = useState<string | null>(null);
   const dialingRef = useRef(false);
 
   // Which provider carries the call is fixed for the life of the binary.
@@ -124,14 +126,28 @@ export default function DialerScreen() {
 
   /* ------------------------------------------------------------- timer --- */
 
+  /**
+   * Twilio records `endedAt` the moment the call drops, which is what makes the
+   * call over — not the disposition, which comes later. The clock has to stop
+   * there, or a finished call keeps counting as though it were still running.
+   */
+  const callEndedAt = snapshot?.activeAttempt?.endedAt ?? null;
+
   useEffect(() => {
     if (!liveAttempt) return;
+
+    if (callEndedAt) {
+      // Freeze on the real duration rather than wherever the tick happened to be.
+      setElapsed(Math.max(0, callEndedAt - liveAttempt.startedAt));
+      return;
+    }
+
     const tick = () =>
       setElapsed(Math.max(0, Math.floor(Date.now() / 1000) - liveAttempt.startedAt));
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [liveAttempt]);
+  }, [liveAttempt, callEndedAt]);
 
   // A DIALING attempt outlives the process, but `liveAttempt` does not — so on
   // a fresh mount the screen has no idea a call was ever placed. Adopt the one
@@ -153,12 +169,19 @@ export default function DialerScreen() {
 
   // Twilio reports Ringing/Connected by writing to the attempt row, and the
   // screen has no other way to hear about it, so poll while the sheet is up.
-  const callSheetOpen = callProvider.inApp && callPhase !== "idle" && !callSheetHidden;
+  // A lead the dialer reaches having already been worked — in an earlier
+  // session, or from the lead screen — must resume on the number it is up to.
   useEffect(() => {
-    if (!callSheetOpen) return;
+    if (!lead || liveAttempt) return;
+    setNextLine(nextLineFor(lead.id) ?? "primary");
+  }, [lead, liveAttempt]);
+
+  const callActive = callProvider.inApp && callPhase !== "idle";
+  useEffect(() => {
+    if (!callActive) return;
     const timer = setInterval(refresh, 1000);
     return () => clearInterval(timer);
-  }, [callSheetOpen, refresh]);
+  }, [callActive, refresh]);
 
   // Re-read when the app comes back from the dialer, so the screen is current
   // the moment the user returns.
@@ -182,7 +205,6 @@ export default function DialerScreen() {
       // attempt and count a new one rather than being rejected as a duplicate.
       setCallPhase("starting");
       setLastCallError(null);
-      setCallSheetHidden(false);
 
       let result;
       try {
@@ -194,7 +216,6 @@ export default function DialerScreen() {
         // made every later tap of CALL return silently — the button simply
         // stopped working, with no modal and no error.
         setCallPhase("idle");
-        setCallSheetHidden(true);
         const detail = error instanceof Error ? error.message : "The call could not be started.";
         setLastCallError(detail);
         Alert.alert("Call failed", detail);
@@ -208,7 +229,6 @@ export default function DialerScreen() {
         // The call never started, so nothing may look live. `result.message`
         // now carries Twilio's own code and text.
         setCallPhase("idle");
-        setCallSheetHidden(true);
         const failure = getLastTwilioFailure();
         const detail = failure
           ? `${result.message}
@@ -227,7 +247,6 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
       const started = result as CallStarted;
       setLiveAttempt({ id: started.attempt.id, startedAt: started.attempt.startedAt ?? Math.floor(Date.now() / 1000) });
       setElapsed(0);
-      setCallSheetHidden(false);
       refresh();
     },
     [lead, sessionId, refresh, haptic, liveAttempt],
@@ -240,10 +259,9 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     setLiveAttempt(null);
     setElapsed(0);
     setNote("");
-    // Otherwise the next lead inherits the last call's sheet state and the
-    // modal never reappears.
     setCallPhase("idle");
-    setCallSheetHidden(false);
+    setNextLine("primary");
+    setNextReason(null);
     refresh();
 
     // Continuous and fast modes queue the next call; manual waits for a tap.
@@ -253,10 +271,35 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     }
   }, [sessionId, refresh, mode, paused, settings.fastModeDelay, settings.betweenCallDelay]);
 
+  /**
+   * Keep the same lead on screen for its next number or next attempt.
+   *
+   * Mirrors `advance` for the case where the queue must not move on. Manual
+   * mode waits for a tap, as it does everywhere else; the automatic modes
+   * count down and redial on their own.
+   */
+  const stayOnLead = useCallback(
+    (line: "primary" | "secondary", reason: string) => {
+      setLiveAttempt(null);
+      setElapsed(0);
+      setNote("");
+      setCallPhase("idle");
+      setNextLine(line);
+      setNextReason(reason);
+      refresh();
+
+      if (mode !== "manual" && !paused) {
+        const delay = mode === "fast" ? settings.fastModeDelay : settings.betweenCallDelay;
+        setCountdown(delay > 0 ? delay : 0);
+      }
+    },
+    [refresh, mode, paused, settings.fastModeDelay, settings.betweenCallDelay],
+  );
+
   const disposition = useCallback(
     (outcome: Outcome, extra?: { followUpAt?: number | null; followUpNote?: string }) => {
       if (!liveAttempt) return;
-      recordDisposition({
+      const result = recordDisposition({
         attemptId: liveAttempt.id,
         outcome,
         note: note.trim() || undefined,
@@ -265,9 +308,20 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
         followUpNote: extra?.followUpNote,
       });
       haptic(Haptics.ImpactFeedbackStyle.Light);
+
+      /**
+       * A lead is worked to exhaustion before the queue moves on: the main
+       * number up to the attempt limit, then the alternate once, then the next
+       * person. The rule lives in `planNextAction`; this only carries it out.
+       */
+      if (result?.next.kind === "retry") {
+        stayOnLead(result.next.line, result.next.reason);
+        return;
+      }
+
       advance();
     },
-    [liveAttempt, note, elapsed, advance, haptic],
+    [liveAttempt, note, elapsed, advance, haptic, stayOnLead],
   );
 
   function handleOutcome(outcome: Outcome) {
@@ -298,16 +352,20 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     if (countdown === null) return;
     if (countdown <= 0) {
       setCountdown(null);
-      void placeCall();
+      void placeCall(nextLine);
       return;
     }
     const timer = setTimeout(() => setCountdown((c) => (c === null ? null : c - 1)), 1000);
     return () => clearTimeout(timer);
-  }, [countdown, placeCall]);
+  }, [countdown, placeCall, nextLine]);
 
   /* ------------------------------------------------------------ actions -- */
 
   function skip() {
+    // Recorded before advancing, so the queue walks past this lead rather than
+    // offering it again on the next skip.
+    if (lead) skipLead(sessionId, lead.id);
+
     if (liveAttempt) {
       Alert.alert("Discard this call?", "The attempt will not be counted.", [
         { text: "Cancel", style: "cancel" },
@@ -587,36 +645,50 @@ Twilio-named modules: ${
 
           {/* Call control */}
           <View style={s.section}>
-            {liveAttempt ? (
-              <Card style={s.liveCard}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
-                  <Ionicons name="call" size={18} color={colors.success} />
-                  <Body style={{ color: colors.success, fontWeight: "700", flex: 1 }}>
-                    Call in progress
-                  </Body>
-                  <Body style={s.timer}>{formatTimer(elapsed)}</Body>
-                </View>
-                <Body faint style={{ fontSize: 12, marginTop: 4 }}>
-                  Returned from the dialer? Record what happened below.
-                </Body>
-                <Button
-                  label="Redial"
-                  icon="refresh"
-                  variant="secondary"
-                  size="sm"
-                  onPress={() => void placeCall()}
-                  style={{ marginTop: spacing.sm }}
-                />
-              </Card>
-            ) : (
-              <Button
-                label={paused ? "Session paused" : "CALL"}
-                icon="call"
-                size="xl"
-                fullWidth
-                disabled={paused || !lead.phonePrimary}
-                onPress={() => void placeCall("primary")}
+            {liveAttempt || callPhase !== "idle" ? (
+              <CallProgress
+                starting={callPhase === "starting"}
+                providerStatus={snapshot?.activeAttempt?.providerStatus}
+                answeredAt={snapshot?.activeAttempt?.answeredAt}
+                endedAt={callEndedAt}
+                elapsed={elapsed}
+                onRedial={() => void placeCall()}
+                onHangUp={() => {
+                  // The attempt stays open on purpose: the disposition bar
+                  // below is what closes it out.
+                  void getCallProvider().endCall();
+                  setCallPhase("idle");
+                  haptic(Haptics.ImpactFeedbackStyle.Medium);
+                  refresh();
+                }}
               />
+            ) : (
+              <>
+                <Button
+                  label={
+                    paused
+                      ? "Session paused"
+                      : nextLine === "secondary"
+                        ? "CALL ALT NUMBER"
+                        : "CALL"
+                  }
+                  icon="call"
+                  size="xl"
+                  fullWidth
+                  disabled={paused || !lead.phonePrimary}
+                  onPress={() => void placeCall(nextLine)}
+                />
+                {/* Why this lead is still on screen: the queue only moves on
+                  * once the main number and the alternate are both spent. */}
+                {nextReason ? (
+                  <Body faint style={{ fontSize: 12, marginTop: spacing.sm, textAlign: "center" }}>
+                    {nextReason}
+                    {nextLine === "secondary" && lead.phoneSecondaryDisplay
+                      ? ` · ${lead.phoneSecondaryDisplay}`
+                      : ""}
+                  </Body>
+                ) : null}
+              </>
             )}
 
             {!lead.phonePrimary ? (
@@ -628,9 +700,10 @@ Twilio-named modules: ${
             {countdown !== null ? (
               <Card style={s.countdownCard}>
                 <Body style={{ color: colors.primary, fontWeight: "600", flex: 1 }}>
-                  Next call in {countdown}
+                  {nextLine === "secondary" ? "Alt number in " : "Next call in "}
+                  {countdown}
                 </Body>
-                <Button label="Now" size="sm" onPress={() => void placeCall()} />
+                <Button label="Now" size="sm" onPress={() => void placeCall(nextLine)} />
                 <Button label="Hold" size="sm" variant="ghost" onPress={() => setCountdown(null)} />
               </Card>
             ) : null}
@@ -777,25 +850,6 @@ Twilio-named modules: ${
         </ScrollView>
       )}
 
-      <ActiveCallModal
-        visible={callSheetOpen}
-        starting={callPhase === "starting"}
-        lead={lead}
-        elapsed={elapsed}
-        providerStatus={snapshot?.activeAttempt?.providerStatus}
-        answeredAt={snapshot?.activeAttempt?.answeredAt}
-        onHide={() => setCallSheetHidden(true)}
-        onHangUp={() => {
-          // Hang up the audio but keep the attempt: the disposition bar on the
-          // dialer is what closes it out.
-          void getCallProvider().endCall();
-          setCallSheetHidden(true);
-          setCallPhase("idle");
-          haptic(Haptics.ImpactFeedbackStyle.Medium);
-          refresh();
-        }}
-      />
-
       <FollowUpModal
         visible={followUpOpen}
         initial={lead?.followUpAt ?? null}
@@ -874,8 +928,6 @@ const s = StyleSheet.create({
 
   section: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg },
 
-  liveCard: { padding: spacing.md, borderColor: colors.success + "55", backgroundColor: colors.successSoft },
-  timer: { fontSize: 22, fontWeight: "700", color: colors.success, ...type.tabular },
 
   countdownCard: {
     flexDirection: "row",

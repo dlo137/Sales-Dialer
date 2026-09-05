@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Body, Button, Divider, EmptyState, TemperatureDot } from "@/components/ui";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
-import { startCall } from "@/services/calls";
+import { nextLineFor, startCall } from "@/services/calls";
 import { upcomingFollowUps } from "@/services/lists";
 import { colors, spacing, type } from "@/theme";
 
@@ -21,7 +21,15 @@ export default function FollowUpsScreen() {
    */
   async function callLead(leadId: number, phone: string | null) {
     if (!phone) return;
-    const result = await startCall({ leadId });
+
+    // Same rule as the dialer and the lead screen.
+    const line = nextLineFor(leadId);
+    if (!line) {
+      Alert.alert("No attempts left", "Both numbers have been tried for this lead.");
+      return;
+    }
+
+    const result = await startCall({ leadId, line });
     refresh();
     if (!result.ok) {
       Alert.alert("Cannot call", result.message);

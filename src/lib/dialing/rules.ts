@@ -188,3 +188,89 @@ export function resolveAfterAttempt({
     requiresFollowUp: Boolean(def.requiresFollowUp),
   };
 }
+
+/** What the dialer does once an outcome has been recorded. */
+export type NextAction =
+  | { kind: "retry"; line: "primary" | "secondary"; reason: string }
+  | { kind: "next_lead"; reason: string };
+
+export type NextActionInput = {
+  outcome: Outcome;
+  /** Attempts already made on the primary number, including the one just ended. */
+  primaryAttempts: number;
+  /** Attempts already made on the alternate number. */
+  secondaryAttempts: number;
+  hasSecondary: boolean;
+  maxAttempts?: number;
+};
+
+/**
+ * Work a lead to exhaustion before moving on.
+ *
+ * The rule is: call the primary up to `maxAttempts` times, then the alternate
+ * number once if there is one, then move to the next person. A reached lead —
+ * answered, sold, not interested, DNC — leaves the queue immediately no matter
+ * how much budget is left; only a genuine no-contact keeps working the lead.
+ *
+ * The alternate gets its own attempt on top of the primary budget. It is a
+ * different number, so spending the primary's budget on it would mean a lead
+ * with two numbers is tried fewer times on each.
+ */
+/**
+ * Which number the next call to this lead should use, or null when both are
+ * spent.
+ *
+ * Separate from `planNextAction` because it answers a question that has no
+ * outcome attached: opening a lead that was partly worked earlier, or in an
+ * earlier session, still has to resume on the right number rather than
+ * starting again at the top.
+ */
+export function nextLineForLead({
+  primaryAttempts,
+  secondaryAttempts,
+  hasSecondary,
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
+}: Omit<NextActionInput, "outcome">): "primary" | "secondary" | null {
+  if (primaryAttempts < maxAttempts) return "primary";
+  if (hasSecondary && secondaryAttempts === 0) return "secondary";
+  return null;
+}
+
+export function planNextAction({
+  outcome,
+  primaryAttempts,
+  secondaryAttempts,
+  hasSecondary,
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
+}: NextActionInput): NextAction {
+  const def = outcomeDefinition(outcome);
+
+  if (!def || !def.retryable) {
+    return { kind: "next_lead", reason: "The outcome ends this lead." };
+  }
+
+  const line = nextLineForLead({ primaryAttempts, secondaryAttempts, hasSecondary, maxAttempts });
+
+  if (line === "primary") {
+    return {
+      kind: "retry",
+      line,
+      reason: `Attempt ${primaryAttempts + 1} of ${maxAttempts} on the main number.`,
+    };
+  }
+
+  if (line === "secondary") {
+    return {
+      kind: "retry",
+      line,
+      reason: "No answer on the main number — trying the alternate.",
+    };
+  }
+
+  return {
+    kind: "next_lead",
+    reason: hasSecondary
+      ? "Both numbers tried."
+      : `${maxAttempts} attempts made with no answer.`,
+  };
+}

@@ -17,6 +17,7 @@ import {
   Stat,
   Title,
 } from "@/components/ui";
+import { QuickDial, quickDialFab } from "@/components/QuickDial";
 import { useQuery } from "@/lib/use-query";
 import { formatRelative, pluralize } from "@/lib/format";
 import { createList, dashboardStats, listsWithStats } from "@/services/lists";
@@ -25,6 +26,7 @@ import { colors, radius, spacing } from "@/theme";
 
 export default function ListsScreen() {
   const insets = useSafeAreaInsets();
+  const [quickDialOpen, setQuickDialOpen] = useState(false);
   const { data } = useQuery(() => ({
     lists: listsWithStats(),
     stats: dashboardStats(),
@@ -51,10 +53,15 @@ export default function ListsScreen() {
   }
 
   return (
-    <ScrollView
-      style={{ flex: 1 }}
-      contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}
-    >
+    // The scroll view is wrapped so the dial button can sit in the body's
+    // corner rather than scrolling away with the content.
+    <View style={{ flex: 1 }}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl + 72 }}
+      >
+        {quickDialOpen ? <QuickDial onClose={() => setQuickDialOpen(false)} /> : null}
+
       <View style={s.statRow}>
         <Stat label="Calls today" value={data.stats.callsToday} tone="primary" />
         <Stat label="Reached" value={data.stats.reachedToday} tone={data.stats.reachedToday ? "success" : undefined} />
@@ -158,7 +165,16 @@ export default function ListsScreen() {
           </Pressable>
         </Card>
       ) : null}
-    </ScrollView>
+      </ScrollView>
+
+      <Pressable
+        onPress={() => setQuickDialOpen((open) => !open)}
+        style={[quickDialFab.fab, { bottom: insets.bottom + spacing.lg }]}
+        accessibilityLabel={quickDialOpen ? "Close the dialer" : "Dial a number"}
+      >
+        <Ionicons name={quickDialOpen ? "close" : "call"} size={24} color={colors.onPrimary} />
+      </Pressable>
+    </View>
   );
 }
 

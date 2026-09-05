@@ -33,6 +33,25 @@ const TRACE = "[trace] twilio-voice";
  */
 const TRACED_FIELDS = ["CallSid", "AccountSid", "ApplicationSid", "From", "To", "Direction"] as const;
 
+/**
+ * How long the far end is allowed to ring before Twilio gives up.
+ *
+ * Twilio's own default is 30s, which is long enough to sit through several
+ * times a session. Stopping at 25 ends the attempt at the carrier — the call
+ * genuinely stops rather than the app merely looking away from it.
+ */
+const RING_SECONDS = 25;
+
+/**
+ * Ringback the caller hears while waiting.
+ *
+ * `answerOnBridge` passes through real carrier ringback when there is any, but
+ * plenty of carriers send no early media at all and the caller just hears
+ * silence — indistinguishable from a broken call. `ringTone` makes Twilio
+ * generate one, so waiting always sounds like waiting.
+ */
+const RING_TONE = Deno.env.get("TWILIO_RINGTONE")?.trim() || "us";
+
 /** E.164: a leading +, a non-zero country digit, then 7-14 more digits. */
 const E164 = /^\+[1-9]\d{7,14}$/;
 
@@ -114,14 +133,19 @@ export default {
       }
       console.log(`${TRACE}: destination resolved to=${destination} callerId=${callerId}`);
 
-      // `answerOnBridge` keeps the caller hearing real ringback until the
-      // destination actually answers, rather than Twilio answering immediately.
+      // `answerOnBridge` keeps the parent call unanswered until the far end
+      // picks up, so the caller hears ringing rather than silence and billing
+      // starts on a real answer.
       const response = twiml(
-        `<Dial answerOnBridge="true" callerId="${escapeXml(callerId)}">` +
+        `<Dial answerOnBridge="true" timeout="${RING_SECONDS}" ringTone="${escapeXml(RING_TONE)}"` +
+          ` callerId="${escapeXml(callerId)}">` +
           `<Number>${escapeXml(destination)}</Number>` +
           `</Dial>`,
       );
-      console.log(`${TRACE}: TwiML returned status=${response.status} dial=${destination}`);
+      console.log(
+        `${TRACE}: TwiML returned status=${response.status} dial=${destination}` +
+          ` timeout=${RING_SECONDS}s ringTone=${RING_TONE}`,
+      );
       return response;
     },
   ),

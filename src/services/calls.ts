@@ -2,10 +2,17 @@ import { desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type CallAttempt } from "@/db/schema";
 import { getCallProvider, type CallStatusUpdate } from "@/lib/calling";
+import { isPhoneSuppressed } from "@/lib/dialing/engine";
+import { parsePhone } from "@/lib/phone";
 import { beginCallDiagnostics, recordCallStep } from "@/lib/calling/diagnostics";
 import { assertDialable } from "@/lib/dialing/engine";
 import type { Outcome, Temperature } from "@/lib/dialing/outcomes";
-import { resolveAfterAttempt } from "@/lib/dialing/rules";
+import {
+  nextLineForLead,
+  planNextAction,
+  resolveAfterAttempt,
+  type NextAction,
+} from "@/lib/dialing/rules";
 import { getSettings } from "./settings";
 import { suppressPhone } from "./suppression";
 
@@ -406,7 +413,39 @@ export type DispositionInput = {
  * This is the only place a lead's post-call status and `next_attempt_at` are
  * written, so the two-attempt rule cannot be sidestepped from a screen.
  */
-export function recordDisposition(input: DispositionInput): { attempt: CallAttempt } | null {
+/**
+ * Which number to call this lead on next, from what has already been dialed.
+ *
+ * Every screen that starts a call uses this, so opening a lead the dialer had
+ * already worked twice calls the alternate rather than the main number for a
+ * third time. Returns null when both numbers are spent.
+ */
+export function nextLineFor(leadId: number): "primary" | "secondary" | null {
+  const db = getDb();
+  const lead = db.select().from(leads).where(eq(leads.id, leadId)).get();
+  if (!lead) return null;
+
+  const attempts = db
+    .select({ phoneNumber: callAttempts.phoneNumber })
+    .from(callAttempts)
+    .where(eq(callAttempts.leadId, leadId))
+    .all();
+
+  const secondaryAttempts = lead.phoneSecondary
+    ? attempts.filter((row) => row.phoneNumber === lead.phoneSecondary).length
+    : 0;
+
+  return nextLineForLead({
+    primaryAttempts: attempts.length - secondaryAttempts,
+    secondaryAttempts,
+    hasSecondary: Boolean(lead.phoneSecondary),
+    maxAttempts: getSettings().maxAttempts,
+  });
+}
+
+export function recordDisposition(
+  input: DispositionInput,
+): { attempt: CallAttempt; next: NextAction } | null {
   const db = getDb();
   const attempt = getAttempt(input.attemptId);
   if (!attempt) return null;
@@ -455,13 +494,44 @@ export function recordDisposition(input: DispositionInput): { attempt: CallAttem
       .returning()
       .get() ?? attempt;
 
+  /**
+   * Which numbers have been tried, so the alternate is offered exactly once.
+   *
+   * Counted from the attempts themselves rather than a flag on the lead: the
+   * attempt rows are the record of what was actually dialed, and they survive
+   * the app being killed mid-session.
+   */
+  const attemptsForLead = db
+    .select({ phoneNumber: callAttempts.phoneNumber })
+    .from(callAttempts)
+    .where(eq(callAttempts.leadId, lead.id))
+    .all();
+
+  const secondaryAttempts = lead.phoneSecondary
+    ? attemptsForLead.filter((row) => row.phoneNumber === lead.phoneSecondary).length
+    : 0;
+
+  const next = planNextAction({
+    outcome: input.outcome,
+    primaryAttempts: attemptsForLead.length - secondaryAttempts,
+    secondaryAttempts,
+    hasSecondary: Boolean(lead.phoneSecondary),
+    maxAttempts,
+  });
+
   const leadUpdates: Record<string, unknown> = {
     status: resolution.status,
     lastOutcome: input.outcome,
     lastCallAt: now,
-    nextAttemptAt: resolution.nextAttemptAt,
+    // Staying on this lead means dialing it again now, so the retry delay —
+    // which exists to space out a *later* pass — must not hold it back.
+    nextAttemptAt: next.kind === "retry" ? now : resolution.nextAttemptAt,
     updatedAt: now,
   };
+
+  // The lead is still being worked, so it must not be parked at max_attempts
+  // while the alternate number is still to come.
+  if (next.kind === "retry") leadUpdates.status = "attempted";
 
   if (input.temperature) leadUpdates.temperature = input.temperature;
   if (input.followUpAt !== undefined) leadUpdates.followUpAt = input.followUpAt;
@@ -491,7 +561,7 @@ export function recordDisposition(input: DispositionInput): { attempt: CallAttem
       .run();
   }
 
-  return { attempt: updatedAttempt };
+  return { attempt: updatedAttempt, next };
 }
 
 /**
@@ -522,4 +592,53 @@ export function cancelAttempt(attemptId: number): boolean {
   }
 
   return true;
+}
+
+export type QuickDialResult =
+  | { ok: true; phone: string }
+  | { ok: false; code: string; message: string };
+
+/**
+ * Dial a number that is not a lead.
+ *
+ * For the number written on a napkin: it goes through the same provider, the
+ * same Do Not Call check and the same preflight as everything else, so a
+ * suppressed number cannot be reached this way either. It writes no attempt
+ * row, because there is no lead for one to belong to — this is deliberately a
+ * phone call, not a worked lead, and the caller is told as much.
+ */
+export async function dialNumber(
+  raw: string,
+  onStatus: (update: CallStatusUpdate) => void,
+): Promise<QuickDialResult> {
+  const parsed = parsePhone(raw);
+  if (!parsed.valid || !parsed.e164) {
+    return {
+      ok: false,
+      code: "invalid_number",
+      message: parsed.reason ?? "That is not a valid phone number.",
+    };
+  }
+
+  if (isPhoneSuppressed(parsed.e164)) {
+    return {
+      ok: false,
+      code: "suppressed",
+      message: "That number is on your Do Not Call list.",
+    };
+  }
+
+  const provider = getCallProvider();
+  const ready = await provider.preflight(parsed.e164);
+  if (!ready.ok) return { ok: false, code: ready.code, message: ready.message };
+
+  const placed = await provider.placeCall({ phone: parsed.e164, onStatus });
+  if (!placed.ok) return { ok: false, code: placed.code, message: placed.message };
+
+  return { ok: true, phone: parsed.e164 };
+}
+
+/** Hang up a quick-dialed call. */
+export async function endQuickDial(): Promise<void> {
+  await getCallProvider().endCall();
 }

@@ -18,6 +18,8 @@ export type QueueOptions = {
   listId: number;
   /** Lead to hold back, normally the one just dialed, so nobody is called twice in a row. */
   excludeLeadId?: number | null;
+  /** Leads already passed over in this session, so skipping walks the list. */
+  skipLeadIds?: number[] | null;
   nowSeconds?: number;
   /** Cities to dial within. Null or empty means the whole list. */
   cities?: string[] | null;
@@ -94,10 +96,16 @@ export function getNextEligibleLead({
   excludeLeadId,
   nowSeconds = Math.floor(Date.now() / 1000),
   cities,
+  skipLeadIds,
 }: QueueOptions): Lead | null {
   const { shuffleEnabled, maxAttempts } = getSettings();
   const base = eligibilityPredicate(listId, maxAttempts, nowSeconds, cities);
-  const where = excludeLeadId ? and(base, ne(leads.id, excludeLeadId))! : base;
+
+  // Skipped leads come out of the running order entirely. Holding back only
+  // the lead on screen made the queue alternate between two people forever:
+  // skip A and B is next, skip B and A is next again.
+  const skipped = skipLeadIds?.length ? notInArray(leads.id, skipLeadIds) : undefined;
+  const where = and(base, excludeLeadId ? ne(leads.id, excludeLeadId) : undefined, skipped)!;
 
   const row = getDb()
     .select()
@@ -109,12 +117,16 @@ export function getNextEligibleLead({
 
   // Holding a lead back is only a tie-breaker: if they are the only one left,
   // they are still callable (the retry delay already spaced the attempts out).
+  //
+  // Skips are not a tie-breaker and survive this fallback. Dropping them here
+  // would hand back someone already passed over, and would also hide the
+  // "everyone has been skipped" case that starts the next pass.
   if (!row && excludeLeadId) {
     return (
       getDb()
         .select()
         .from(leads)
-        .where(base)
+        .where(and(base, skipped)!)
         .orderBy(...queueOrder(shuffleEnabled))
         .limit(1)
         .get() ?? null
@@ -236,6 +248,15 @@ export function assertDialable(
   const phone = line === "secondary" ? lead.phoneSecondary : lead.phonePrimary;
   const { maxAttempts } = getSettings();
 
+  /**
+   * The alternate number carries its own attempt on top of the primary budget.
+   *
+   * A lead whose primary has been dialed to exhaustion has `attemptCount` at
+   * the limit, so without this the alternate could never be reached — the
+   * budget would be spent before the second number was ever tried.
+   */
+  const budget = line === "secondary" ? maxAttempts + 1 : maxAttempts;
+
   const result = checkEligibility(
     {
       attemptCount: lead.attemptCount,
@@ -249,7 +270,7 @@ export function assertDialable(
       // attempt budget below is what actually protects the lead.
       nextAttemptAt: null,
     },
-    maxAttempts,
+    budget,
     nowSeconds,
   );
 

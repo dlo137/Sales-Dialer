@@ -201,7 +201,10 @@ describe("full attempt lifecycle", () => {
 
     let refreshed = getDb().select().from(leads).where(eq(leads.id, lead.id)).get()!;
     expect(refreshed.status).toBe("attempted");
-    expect(refreshed.nextAttemptAt).toBeGreaterThan(NOW());
+    // A lead is now worked to exhaustion before the queue moves on, so the
+    // second attempt is available at once rather than after the retry delay.
+    // The attempt budget, not the delay, is what protects the lead.
+    expect(refreshed.nextAttemptAt).toBeLessThanOrEqual(NOW());
 
     // Attempt 2 — no answer again.
     getDb().update(leads).set({ attemptCount: 2 }).where(eq(leads.id, lead.id)).run();

@@ -183,6 +183,16 @@ export const dialingSessions = sqliteTable(
      */
     cityFilter: text("city_filter"),
 
+    /**
+     * JSON array of lead ids passed over in this session.
+     *
+     * Skipping only ever held back the lead on screen, so with three or more
+     * leads the queue bounced between the same two forever. Remembering the
+     * whole set walks down the list instead, and it is cleared once the list
+     * runs out so a second pass can pick them up.
+     */
+    skippedLeadIds: text("skipped_lead_ids"),
+
     createdAt: integer("created_at").notNull().default(now),
     updatedAt: integer("updated_at").notNull().default(now),
   },

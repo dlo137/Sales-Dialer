@@ -339,3 +339,29 @@ describe("a connect that never comes back", () => {
     expect(steps).toContain("exception caught");
   }, 30000);
 });
+
+describe("explaining Twilio's token errors", () => {
+  it("says what 20151 actually means", async () => {
+    const { result } = await placeAndEmit(EVENTS.ConnectFailure, {
+      code: 20151,
+      message: "Authentication Failed",
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain("20151");
+      // The bare code points at the phone; the cause is always the credentials.
+      expect(result.message).toMatch(/API key/i);
+      expect(result.message).toMatch(/TWILIO_API_KEY_SECRET/);
+    }
+  });
+
+  it("leaves an unrecognised code as reported", async () => {
+    const { result } = await placeAndEmit(EVENTS.ConnectFailure, {
+      code: 31005,
+      message: "Connection declined",
+    });
+
+    if (!result.ok) expect(result.message).toBe("[31005] Connection declined");
+  });
+});
