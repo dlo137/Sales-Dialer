@@ -41,7 +41,6 @@ import {
   titleCase,
 } from "@/lib/format";
 import { describeCallProvider, getCallProvider, getLastTwilioFailure } from "@/lib/calling";
-import { beginCallDiagnostics } from "@/lib/calling/diagnostics";
 import { useQuery } from "@/lib/use-query";
 import {
   cancelAttempt,
@@ -184,8 +183,6 @@ export default function DialerScreen() {
       setCallPhase("starting");
       setLastCallError(null);
       setCallSheetHidden(false);
-      // Resets the log, so the panel always shows this attempt and not the last.
-      beginCallDiagnostics(lead.phoneDisplay || String(lead.id));
 
       let result;
       try {

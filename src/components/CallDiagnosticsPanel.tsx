@@ -5,6 +5,7 @@ import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Body } from "@/components/ui";
 import {
   formatCallDiagnostics,
+  loadPersistedCallDiagnostics,
   subscribeToCallDiagnostics,
   type CallDiagnosticStep,
 } from "@/lib/calling/diagnostics";
@@ -26,7 +27,16 @@ export function CallDiagnosticsPanel({ onClose }: { onClose?: () => void }) {
   const [steps, setSteps] = useState<CallDiagnosticStep[]>([]);
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => subscribeToCallDiagnostics(setSteps), []);
+  useEffect(
+    () =>
+      subscribeToCallDiagnostics((live) => {
+        // The live log is empty on a fresh launch, but the last attempt was
+        // written through to the database — including one that ended in a
+        // crash, which is the case most worth seeing.
+        setSteps(live.length > 0 ? live : loadPersistedCallDiagnostics());
+      }),
+    [],
+  );
 
   async function copy() {
     await Clipboard.setStringAsync(formatCallDiagnostics(steps));
@@ -55,7 +65,7 @@ export function CallDiagnosticsPanel({ onClose }: { onClose?: () => void }) {
 
       {steps.length === 0 ? (
         <Body faint style={{ fontSize: 11 }}>
-          Place a call and each step will appear here.
+          Place a call and each step will appear here, on this screen and on the dialer.
         </Body>
       ) : (
         <ScrollView style={{ maxHeight: 190 }} nestedScrollEnabled>

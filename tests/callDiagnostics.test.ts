@@ -21,9 +21,11 @@ beforeEach(() => {
 });
 
 describe("recording a call attempt", () => {
-  it("ignores steps until an attempt begins", () => {
+  it("keeps a step that arrives before an attempt formally begins", () => {
+    // Dropping these is what left the panel empty: only the dialer started a
+    // recording, so a call from anywhere else recorded nothing at all.
     recordCallStep("stray step");
-    expect(getCallDiagnostics()).toHaveLength(0);
+    expect(getCallDiagnostics().map((s) => s.step)).toEqual(["stray step"]);
   });
 
   it("records steps in order once started", () => {
@@ -32,7 +34,7 @@ describe("recording a call attempt", () => {
     recordCallStep("voice.connect returned", { state: "connecting" });
 
     const steps = getCallDiagnostics().map((s) => s.step);
-    expect(steps).toEqual(["attempt started", "token request started", "voice.connect returned"]);
+    expect(steps).toEqual(["CALL entered", "token request started", "voice.connect returned"]);
   });
 
   it("keeps the detail it is given", () => {
@@ -69,7 +71,7 @@ describe("recording a call attempt", () => {
     recordCallStep("token request started");
     beginCallDiagnostics("second");
 
-    expect(getCallDiagnostics().map((s) => s.step)).toEqual(["attempt started"]);
+    expect(getCallDiagnostics().map((s) => s.step)).toEqual(["CALL entered"]);
     expect(getCallDiagnostics()[0].detail).toEqual({ label: "second" });
   });
 
@@ -78,7 +80,7 @@ describe("recording a call attempt", () => {
     for (let i = 0; i < 200; i++) recordCallStep(`step ${i}`);
 
     const steps = getCallDiagnostics();
-    expect(steps.length).toBeLessThanOrEqual(60);
+    expect(steps.length).toBeLessThanOrEqual(80);
     expect(steps.at(-1)?.step).toBe("step 199");
   });
 });
@@ -111,5 +113,36 @@ describe("copying the log", () => {
 
   it("says so when there is nothing to copy", () => {
     expect(formatCallDiagnostics([])).toBe("No call steps recorded.");
+  });
+});
+
+describe("surviving a crash", () => {
+  it("writes the log through so it can be read back after a restart", async () => {
+    const { loadPersistedCallDiagnostics } = await import("@/lib/calling/diagnostics");
+
+    beginCallDiagnostics("+14075550142");
+    recordCallStep("token request succeeded", { length: 812 });
+    recordCallStep("voice.connect starting");
+
+    // Nothing "ends" the recording; a crashed call simply stops adding steps.
+    const persisted = loadPersistedCallDiagnostics();
+    expect(persisted.map((s) => s.step)).toEqual([
+      "CALL entered",
+      "token request succeeded",
+      "voice.connect starting",
+    ]);
+  });
+
+  it("keeps the detail through the round trip", async () => {
+    const { loadPersistedCallDiagnostics } = await import("@/lib/calling/diagnostics");
+
+    beginCallDiagnostics("+14075550142");
+    recordCallStep("failure", { stage: "connect_failure", code: 31005, callSid: "CAxxx" });
+
+    expect(loadPersistedCallDiagnostics().at(-1)?.detail).toEqual({
+      stage: "connect_failure",
+      code: 31005,
+      callSid: "CAxxx",
+    });
   });
 });

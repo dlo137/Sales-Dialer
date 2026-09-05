@@ -248,14 +248,18 @@ export const twilioProvider: CallProvider = {
      * and no message. Asking here means a refusal costs the lead nothing and
      * says what to do about it.
      */
+    recordCallStep("microphone check started");
     const existing = await getRecordingPermissionsAsync().catch(() => null);
     let granted = existing?.granted ?? false;
+    let prompted = false;
 
     // Only worth prompting when iOS will actually show one.
     if (!granted && existing?.canAskAgain !== false) {
+      prompted = true;
       const asked = await requestRecordingPermissionsAsync().catch(() => null);
       granted = asked?.granted ?? false;
     }
+    recordCallStep("microphone permission result", { granted, prompted });
 
     if (!granted) {
       recordFailure("microphone", "permission_denied", "Microphone permission was not granted");
@@ -292,7 +296,7 @@ export const twilioProvider: CallProvider = {
     } catch (error) {
       const { code, message } = readError(error);
       recordFailure("token", error instanceof TwilioTokenError ? error.code : code, message);
-      trace("token request failed", { message });
+      trace("exception caught", { where: "token", message });
       return {
         ok: false,
         code: error instanceof TwilioTokenError ? error.code : "token_failed",
@@ -314,15 +318,17 @@ export const twilioProvider: CallProvider = {
        * the endpoint then sees `To=` and cannot build the <Dial>. `To` is still
        * sent for compatibility, but `Destination` is what is read.
        */
+      trace("voice.connect starting", { paramKeys: "Destination,To" });
       call = await instance.connect(token, {
         params: { Destination: phone, To: phone },
         contactHandle: phone,
       });
-      trace("voice.connect returned", { state: call.getState(), sid: call.getSid() });
+      trace("voice.connect returned");
+      trace("returned call SID/state", { sid: call.getSid() ?? null, state: call.getState() ?? null });
     } catch (error) {
       const { code, message } = readError(error);
       recordFailure("connect", code, message);
-      trace("voice.connect threw", { code, message });
+      trace("exception caught", { where: "voice.connect", code, message });
       return { ok: false, code: "twilio_connect_failed", message: describeError(code, message) };
     }
 

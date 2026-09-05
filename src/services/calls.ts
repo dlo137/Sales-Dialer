@@ -2,7 +2,7 @@ import { desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type CallAttempt } from "@/db/schema";
 import { getCallProvider, type CallStatusUpdate } from "@/lib/calling";
-import { recordCallStep } from "@/lib/calling/diagnostics";
+import { beginCallDiagnostics, recordCallStep } from "@/lib/calling/diagnostics";
 import { assertDialable } from "@/lib/dialing/engine";
 import type { Outcome, Temperature } from "@/lib/dialing/outcomes";
 import { resolveAfterAttempt } from "@/lib/dialing/rules";
@@ -223,6 +223,10 @@ export async function startCall(params: {
   const db = getDb();
   const { leadId, sessionId, line = "primary" } = params;
 
+  // Recording starts here rather than on the dialer, so a call from any screen
+  // is traced. Starting it on one screen is why the panel stayed empty.
+  beginCallDiagnostics(`lead ${leadId}`);
+
   // An attempt left DIALING by a previous launch is not a call in progress,
   // and must not block this one from any screen.
   reapUnreachableAttempts();
@@ -249,9 +253,23 @@ export async function startCall(params: {
   const provider = getCallProvider();
   recordCallStep("provider chosen", { provider: provider.name });
 
-  const ready = await provider.preflight(phone);
-  recordCallStep("preflight", ready.ok ? { ok: true } : { ok: false, code: ready.code });
+  // Recorded either side of the await: if the app dies inside preflight, the
+  // persisted log still shows it was entered and never returned.
+  recordCallStep("preflight started");
+  let ready;
+  try {
+    ready = await provider.preflight(phone);
+  } catch (error) {
+    recordCallStep("exception caught", {
+      where: "preflight",
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return { ok: false, code: "preflight_threw", message: "The call could not be prepared." };
+  }
+  recordCallStep("preflight returned", ready.ok ? { ok: true } : { ok: false, code: ready.code });
+
   if (!ready.ok) {
+    recordCallStep("startCall returned", { ok: false, code: ready.code });
     return { ok: false, code: ready.code, message: ready.message };
   }
 
@@ -271,16 +289,29 @@ export async function startCall(params: {
     .returning()
     .get();
 
-  const placed = await provider.placeCall({
-    phone,
-    onStatus: (update) => applyCallStatus(attempt.id, update),
-  });
+  recordCallStep("placeCall started", { attemptId: attempt.id });
+  let placed;
+  try {
+    placed = await provider.placeCall({
+      phone,
+      onStatus: (update) => applyCallStatus(attempt.id, update),
+    });
+  } catch (error) {
+    recordCallStep("exception caught", {
+      where: "placeCall",
+      message: error instanceof Error ? error.message : String(error),
+    });
+    db.delete(callAttempts).where(eq(callAttempts.id, attempt.id)).run();
+    recordCallStep("startCall returned", { ok: false, code: "place_threw" });
+    return { ok: false, code: "place_threw", message: "The call could not be started." };
+  }
 
   recordCallStep("placeCall returned", placed.ok ? { ok: true } : { ok: false, code: placed.code });
 
   if (!placed.ok) {
     // The call never started, so this must not consume one of the two attempts.
     db.delete(callAttempts).where(eq(callAttempts.id, attempt.id)).run();
+    recordCallStep("startCall returned", { ok: false, code: placed.code });
     return { ok: false, code: placed.code, message: placed.message };
   }
 
@@ -289,6 +320,13 @@ export async function startCall(params: {
     .set({ attemptCount: attemptNumber, lastCallAt: now, updatedAt: now })
     .where(eq(leads.id, leadId))
     .run();
+
+  recordCallStep("startCall returned", {
+    ok: true,
+    attemptId: attempt.id,
+    attemptNumber,
+    providerCallId: placed.providerCallId,
+  });
 
   // Twilio can already know the call SID and state here; the OS dialer knows
   // neither, and reports nothing.

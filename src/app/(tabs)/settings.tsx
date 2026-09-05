@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, View } from "react-native";
+import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Body, Button, Card, Divider, Input, Label, SectionHeader } from "@/components/ui";
 import { formatDate } from "@/lib/format";
@@ -143,11 +144,16 @@ export default function SettingsScreen() {
         />
         <Toggle
           label="Call diagnostics"
-          hint="Show each step of a call on the dialer, with timings, to find where one fails"
+          hint="Record each step of a call, with timings, to find where one fails"
           value={settings.callDiagnostics}
           onChange={(v) => set("callDiagnostics", v)}
         />
       </Card>
+
+      {/* The last attempt, readable here as well as on the dialer. It is
+        * written through to the database step by step, so a call that hung or
+        * crashed the app still has its log after a restart. */}
+      {settings.callDiagnostics ? <CallDiagnosticsPanel /> : null}
 
       {/* Phone region */}
       <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
