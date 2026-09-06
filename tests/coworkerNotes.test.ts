@@ -1,4 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
+import { getDb } from "@/db";
+import { callAttempts, leadLists, leads } from "@/db/schema";
+import { parseCsvText } from "@/lib/imports/spreadsheet";
+import { commitImport } from "@/services/imports";
+import { DEFAULT_SETTINGS, updateSettings } from "@/services/settings";
 import {
   collectCoworkerNotes,
   coworkerColor,
@@ -109,5 +115,76 @@ describe("colour coding", () => {
     for (const who of ["DW", "AR", "CW", "ZZZZ", "JM"]) {
       expect(palette).toContain(coworkerColor(who, palette));
     }
+  });
+});
+
+describe("surviving the whole import, both paths", () => {
+  const NOW = () => Math.floor(Date.now() / 1000);
+
+  /** The user's real sheet shape: a column per colleague, their own shorthand. */
+  const CSV =
+    "Name,Phone,City,AR,DP,CV,SS,AP,MB,NH,LH,bh,DW\n" +
+    "Ana Diaz,4075550001,Orlando,nis,,bad #,,,,,,,na\n" +
+    "Bob Lee,4075550002,Tampa,na,fast bz,,na,,,,,nis,na\n" +
+    "Cy Ford,4075550003,Orlando,na,rings thru,,na,,,,,,na\n";
+
+  function importCsv(strategy: "skip" | "update", listId?: number) {
+    const sheet = parseCsvText(CSV);
+    const rows = applyMapping(sheet.rows, detectMapping(sheet.headers, sheet.rows));
+    return commitImport({
+      listId,
+      newListName: listId ? undefined : "Team sheet",
+      sourceType: "csv",
+      duplicateStrategy: strategy,
+      rows,
+    });
+  }
+
+  beforeEach(() => {
+    const db = getDb();
+    db.delete(callAttempts).run();
+    db.delete(leads).run();
+    db.delete(leadLists).run();
+    updateSettings(DEFAULT_SETTINGS);
+  });
+
+  it("stores each colleague's own shorthand, spaces and symbols intact", () => {
+    const result = importCsv("skip");
+    const all = getDb().select().from(leads).where(eq(leads.listId, result.listId)).all();
+
+    const ana = all.find((lead) => lead.fullName === "Ana Diaz")!;
+    expect(parseCoworkerNotes(ana.coworkerNotes)).toEqual({ AR: "nis", CV: "bad #", DW: "na" });
+
+    const bob = all.find((lead) => lead.fullName === "Bob Lee")!;
+    expect(parseCoworkerNotes(bob.coworkerNotes)).toEqual({
+      AR: "na",
+      DP: "fast bz",
+      SS: "na",
+      BH: "nis",
+      DW: "na",
+    });
+  });
+
+  it("fills them in when re-importing over leads that predate the feature", () => {
+    // The real case: a list imported before colleague columns were kept, then
+    // re-imported with "Update existing" to pick them up.
+    const first = importCsv("skip");
+    getDb().update(leads).set({ coworkerNotes: null }).run();
+
+    importCsv("update", first.listId);
+
+    const ana = getDb().select().from(leads).all().find((l) => l.fullName === "Ana Diaz")!;
+    expect(parseCoworkerNotes(ana.coworkerNotes)).toEqual({ AR: "nis", CV: "bad #", DW: "na" });
+  });
+
+  it("keeps the leads' own call history through that update", () => {
+    const first = importCsv("skip");
+    const before = getDb().select().from(leads).all().map((l) => l.id).sort();
+
+    importCsv("update", first.listId);
+
+    const after = getDb().select().from(leads).all().map((l) => l.id).sort();
+    // Updated in place rather than duplicated, so attempts stay attached.
+    expect(after).toEqual(before);
   });
 });

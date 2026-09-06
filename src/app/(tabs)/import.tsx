@@ -21,6 +21,7 @@ import {
 } from "@/components/ui";
 import { analyzeRows, summarize, type AnalyzedRow } from "@/lib/imports/analyze";
 import { countCities, includedRows } from "@/lib/imports/cities";
+import { looksLikeInitials } from "@/lib/imports/coworkers";
 import {
   applyMapping,
   detectMapping,
@@ -103,6 +104,18 @@ export default function ImportScreen() {
   /* ------------------------------------------------------------ analysis -- */
 
   const cityCounts = useMemo(() => countCities(rows), [rows]);
+
+  /**
+   * Columns headed by somebody's initials that no lead field claimed.
+   *
+   * Shown before committing because this is the moment it can still be fixed:
+   * a colleague column that is not listed here will not be imported, and
+   * finding that out on the dialer afterwards means re-importing.
+   */
+  const teamColumns = useMemo(() => {
+    if (!source || source.kind !== "spreadsheet") return [];
+    return source.sheet.headers.filter((header) => !mapping[header] && looksLikeInitials(header));
+  }, [source, mapping]);
 
   /** There is only a choice to make when the file holds more than one city. */
   const cityChoice = cityCounts.length > 1;
@@ -484,6 +497,21 @@ export default function ImportScreen() {
             Detected automatically — tap any column to change it.
           </Body>
 
+          {/* What will be kept as team notes, so a missing column is caught
+            * here rather than discovered on the dialer. */}
+          <View style={s.teamRow}>
+            <Ionicons
+              name={teamColumns.length > 0 ? "people" : "people-outline"}
+              size={14}
+              color={teamColumns.length > 0 ? colors.success : colors.textFaint}
+            />
+            <Body faint style={{ fontSize: 12, flex: 1 }}>
+              {teamColumns.length > 0
+                ? `Team notes kept from: ${teamColumns.join(", ")}`
+                : "No colleague columns found. Those are columns headed by initials, like AR or DW."}
+            </Body>
+          </View>
+
           {source.sheet.headers.map((header) => (
             <View key={header} style={s.mapRow}>
               <Body style={{ flex: 1, fontSize: 13 }} numberOfLines={1}>
@@ -755,6 +783,13 @@ const s = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surfaceMuted,
+  },
+  teamRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingVertical: spacing.sm,
+    marginBottom: spacing.xs,
   },
   mapRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingVertical: 6 },
   previewRow: {

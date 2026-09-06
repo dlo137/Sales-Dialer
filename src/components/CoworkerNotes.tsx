@@ -35,7 +35,21 @@ export function CoworkerNotes({ stored }: { stored: string | null | undefined })
   const notes = parseCoworkerNotes(stored);
   const people = Object.keys(notes).sort();
 
-  if (people.length === 0) return null;
+  // Rendered even when empty. Showing nothing made "nobody has worked this
+  // lead" and "the sheet's colleague columns were never imported" look
+  // identical, which is exactly the question worth answering here.
+  if (people.length === 0) {
+    return (
+      <View style={s.wrap}>
+        <Body faint style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.4 }}>
+          NOTES FROM THE TEAM
+        </Body>
+        <Body faint style={{ fontSize: 12 }}>
+          None on this lead. If the sheet had colleague columns, re-import it to pick them up.
+        </Body>
+      </View>
+    );
+  }
 
   return (
     <View style={s.wrap}>

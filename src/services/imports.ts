@@ -142,6 +142,10 @@ export function commitImport(input: CommitInput): CommitResult {
               state: values.state,
               postalCode: values.postalCode,
               notes: values.notes,
+              // Re-importing a sheet is how colleague notes get refreshed, so
+              // this path has to carry them too — leaving it out meant an
+              // update silently kept the old (or empty) notes.
+              coworkerNotes: values.coworkerNotes,
               updatedAt: now,
             })
             .where(eq(leads.id, entry.duplicateOfLeadId))
