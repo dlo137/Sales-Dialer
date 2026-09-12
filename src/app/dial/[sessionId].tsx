@@ -841,9 +841,10 @@ Twilio-named modules: ${
 
           {/* Call control */}
           <View style={s.section}>
-            {/* Directly above the button: whether a colleague has already
-              * tried this lead is worth knowing in the second before dialing. */}
-            <CoworkerNotes stored={lead.coworkerNotes} />
+            {/* Directly above the button: what anyone has already written on
+              * this lead, in full, is worth knowing in the second before
+              * dialing — including a note this app cannot interpret. */}
+            <CoworkerNotes stored={lead.coworkerNotes} imported={lead.notes} />
 
 
             {liveAttempt || callPhase !== "idle" ? (

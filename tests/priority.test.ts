@@ -286,7 +286,24 @@ describe("what the caller is shown", () => {
 
   it("keeps an unrecognised note visible instead of swallowing it", () => {
     const priority = fromComment("Margaruite");
+
     expect(priority.signals.map((signal) => signal.raw)).toEqual(["Margaruite"]);
+    // Quoted, not summarised away: a note this app cannot read is the one a
+    // person most needs to read for themselves.
+    expect(priority.reason).toContain("Margaruite");
     expect(priority.reason).toMatch(/untouched leads/);
+  });
+
+  it("quotes a note that is understood but says nothing", () => {
+    // "na" has a known meaning — it just does not point either way — and the
+    // reason says which note it is reporting on rather than shrugging.
+    expect(fromComment("na").reason).toContain('"na"');
+  });
+
+  it("counts the rest rather than listing every note", () => {
+    const priority = fromComment("na, x, ??, bi, Wayne");
+
+    expect(priority.reason).toContain('"na"');
+    expect(priority.reason).toContain("and 3 more");
   });
 });

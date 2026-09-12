@@ -2,21 +2,42 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { MAX_ROWS, parseXlsx } from "@/lib/imports/xlsx";
 import { parseCsvText, parseXlsxBytes } from "@/lib/imports/spreadsheet";
+import { isDateFormatCode, textFromSerial } from "@/lib/imports/xlsxFormats";
 
 /**
  * The XLSX reader is hand-written, so it gets direct coverage of the parts that
  * actually bite: shared strings, gaps in a row, inline strings, and entities.
  */
 
-type Cell = { value: string; type?: "s" | "inlineStr" | "n" };
+type Cell = {
+  value: string;
+  type?: "s" | "inlineStr" | "n";
+  /** Index into `cellXfs`, which is what makes a number a date. */
+  style?: number;
+};
 
 /** Build a minimal but structurally real .xlsx in memory. */
 async function makeWorkbook(
   rows: Cell[][],
   sharedStrings: string[] = [],
   sheetName = "Sheet1",
+  /** `numFmtId` per style index, plus any custom format codes. */
+  styles?: { formatIds: number[]; custom?: { id: number; code: string }[] },
 ): Promise<Uint8Array> {
   const zip = new JSZip();
+
+  if (styles) {
+    const numFmts = (styles.custom ?? [])
+      .map((entry) => `<numFmt numFmtId="${entry.id}" formatCode="${entry.code}"/>`)
+      .join("");
+    const xfs = styles.formatIds.map((id) => `<xf numFmtId="${id}" applyNumberFormat="1"/>`).join("");
+    zip.file(
+      "xl/styles.xml",
+      `<?xml version="1.0"?><styleSheet><numFmts count="${
+        styles.custom?.length ?? 0
+      }">${numFmts}</numFmts><cellXfs count="${styles.formatIds.length}">${xfs}</cellXfs></styleSheet>`,
+    );
+  }
 
   zip.file(
     "xl/workbook.xml",
@@ -45,7 +66,8 @@ async function makeWorkbook(
             return `<c r="${ref}" t="inlineStr"><is><t>${cell.value}</t></is></c>`;
           }
           const t = cell.type === "s" ? ' t="s"' : "";
-          return `<c r="${ref}"${t}><v>${cell.value}</v></c>`;
+          const s = cell.style === undefined ? "" : ` s="${cell.style}"`;
+          return `<c r="${ref}"${t}${s}><v>${cell.value}</v></c>`;
         })
         .join("");
       return `<row r="${rowIndex + 1}">${cellXml}</row>`;
@@ -372,4 +394,131 @@ describe("very large worksheets", () => {
       expect(rows[i][1]).toBe(String(4075550000 + i - 1));
     }
   }, 180000);
+});
+
+describe("dates in a sheet", () => {
+  /**
+   * A date is a number with a format on it.
+   *
+   * Read as a number alone, a colleague's "9/11" against a lead arrived as
+   * "45911" — the note turned into a five-digit number. These cover the two
+   * ways a workbook says "this is a date": one of Excel's builtin format ids,
+   * and a custom format code declared in the styles part.
+   */
+  it("reads a builtin date format as a date", async () => {
+    // Style 1 carries numFmtId 14, which is Excel's own m/d/yyyy.
+    const bytes = await makeWorkbook(
+      [
+        [{ value: "Phone", type: "inlineStr" }, { value: "DW", type: "inlineStr" }],
+        [{ value: "4075550101", type: "inlineStr" }, { value: "45911", style: 1 }],
+      ],
+      [],
+      "Sheet1",
+      { formatIds: [0, 14] },
+    );
+
+    const { rows } = await parseXlsx(bytes);
+    expect(rows[1][1]).toBe("2025-09-11");
+  });
+
+  it("reads a custom date format as a date", async () => {
+    const bytes = await makeWorkbook(
+      [
+        [{ value: "Note", type: "inlineStr" }],
+        [{ value: "45911", style: 1 }],
+      ],
+      [],
+      "Sheet1",
+      { formatIds: [0, 164], custom: [{ id: 164, code: "m/d/yyyy" }] },
+    );
+
+    const { rows } = await parseXlsx(bytes);
+    expect(rows[1][0]).toBe("2025-09-11");
+  });
+
+  it("keeps a plain number a number", async () => {
+    // The same serial with a general format is just a number, and rewriting it
+    // as a date would invent a meaning the sheet never gave it.
+    const bytes = await makeWorkbook(
+      [[{ value: "Note", type: "inlineStr" }], [{ value: "45911", style: 0 }]],
+      [],
+      "Sheet1",
+      { formatIds: [0] },
+    );
+
+    const { rows } = await parseXlsx(bytes);
+    expect(rows[1][0]).toBe("45911");
+  });
+
+  it("is not fooled by a number format that merely mentions a month letter", async () => {
+    const bytes = await makeWorkbook(
+      [[{ value: "Note", type: "inlineStr" }], [{ value: "12", style: 1 }]],
+      [],
+      "Sheet1",
+      { formatIds: [0, 165], custom: [{ id: 165, code: '0.00"m"' }] },
+    );
+
+    const { rows } = await parseXlsx(bytes);
+    expect(rows[1][0]).toBe("12");
+  });
+
+  it("carries the time when a cell has one, and only the time when that is all", async () => {
+    const bytes = await makeWorkbook(
+      [
+        [{ value: "Note", type: "inlineStr" }],
+        // Noon on the same day, then a time with no date at all.
+        [{ value: "45911.5", style: 1 }],
+        [{ value: "0.5", style: 1 }],
+      ],
+      [],
+      "Sheet1",
+      { formatIds: [0, 22] },
+    );
+
+    const { rows } = await parseXlsx(bytes);
+    expect(rows[1][0]).toBe("2025-09-11 12:00");
+    expect(rows[2][0]).toBe("12:00");
+  });
+
+  it("still reads a workbook with no styles part at all", async () => {
+    const bytes = await makeWorkbook([
+      [{ value: "Note", type: "inlineStr" }],
+      [{ value: "45911" }],
+    ]);
+
+    // Nothing is a date without a format to say so, which is what this reader
+    // did before it read formats.
+    const { rows } = await parseXlsx(bytes);
+    expect(rows[1][0]).toBe("45911");
+  });
+});
+
+describe("recognising a date format", () => {
+  /**
+   * The format code decides, and it can carry sections that look like date
+   * tokens without being any. Covered directly, since a workbook exercising
+   * every one of these would be four more fixtures.
+   */
+  it("sees through a locale tag to the date behind it", () => {
+    expect(isDateFormatCode("[$-409]m/d/yy")).toBe(true);
+    expect(isDateFormatCode("[h]:mm:ss")).toBe(true);
+  });
+
+  it("does not read a currency or a unit as a date", () => {
+    for (const code of ['"$"#,##0.00', '0.00"m"', "#,##0", "General", "0%", '#,##0" days"']) {
+      expect(isDateFormatCode(code), code).toBe(false);
+    }
+  });
+
+  it("ignores an escaped character that happens to be a token", () => {
+    expect(isDateFormatCode(String.raw`0\m`)).toBe(false);
+  });
+
+  it("counts from 1904 when the workbook says to", () => {
+    // The two epochs sit 1462 days apart, so the same serial is a different
+    // day depending on which one the workbook counts from.
+    expect(textFromSerial(45911, false)).toBe("2025-09-11");
+    expect(textFromSerial(45911, true)).toBe("2029-09-12");
+    expect(textFromSerial(45911 - 1462, true)).toBe("2025-09-11");
+  });
 });

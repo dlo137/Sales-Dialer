@@ -234,9 +234,20 @@ function buildReason(
   const informative = BY_STRENGTH.filter((kind) => counts.get(kind) && WEIGHTS[kind] !== 0);
 
   if (informative.length === 0) {
-    return signals.length > 0
-      ? `No usable signal in the notes, so it ranks with the untouched leads.${tail}`
-      : `Never attempted and no team notes — ranked on potential.${tail}`;
+    if (signals.length === 0) {
+      return `Never attempted and no team notes — ranked on potential.${tail}`;
+    }
+
+    // Quoted rather than summarised. A note that moved nothing is still the
+    // note somebody wrote, and "no usable signal" told the reader nothing
+    // about what it actually said.
+    const quoted = signals
+      .slice(0, 2)
+      .map((signal) => `"${signal.raw}"`)
+      .join(", ");
+    const more = signals.length > 2 ? ` and ${signals.length - 2} more` : "";
+
+    return `Nothing in the notes (${quoted}${more}) points either way, so it ranks with the untouched leads.${tail}`;
   }
 
   const strongest = informative[0];

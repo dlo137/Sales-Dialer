@@ -21,13 +21,31 @@ import {
 import { CityFilterModal } from "@/components/CityFilterModal";
 import { formatRelative, pluralize } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
-import { citiesForList, queryLeads } from "@/services/leads";
+import { parseCoworkerNotes } from "@/lib/imports/coworkers";
+import { citiesForList, queryLeads, type LeadRow } from "@/services/leads";
 import { deleteList, duplicateList, getListWithStats, updateList } from "@/services/lists";
 import { exportFilename, exportListToCsv } from "@/services/export";
 import { moveToNextLead, startOrResumeSession } from "@/services/sessions";
 import { getSettings } from "@/services/settings";
 import { DEFAULT_LEAD_QUERY, FILTER_LABELS, LEAD_FILTERS, type LeadFilter } from "@/services/types";
 import { colors, radius, spacing, type } from "@/theme";
+
+/**
+ * Every note on a lead, on one line.
+ *
+ * The sheet's comment first, then each colleague's, tagged with their
+ * initials. Shown whether or not this app knows what any of it means: a note
+ * it cannot read is the one a person most needs to read themselves.
+ */
+function noteLine(lead: LeadRow): string {
+  const parts: string[] = [];
+  if (lead.notes?.trim()) parts.push(lead.notes.trim());
+
+  const coworker = parseCoworkerNotes(lead.coworkerNotes);
+  for (const who of Object.keys(coworker).sort()) parts.push(`${who}: ${coworker[who]}`);
+
+  return parts.join(" · ");
+}
 
 export default function ListScreen() {
   const { id: raw } = useLocalSearchParams<{ id: string }>();
@@ -316,7 +334,10 @@ export default function ListScreen() {
             </View>
           ) : null
         }
-        renderItem={({ item: lead }) => (
+        renderItem={({ item: lead }) => {
+          const notes = noteLine(lead);
+
+          return (
           <Pressable
             onPress={() => router.push(`/lead/${lead.id}`)}
             style={({ pressed }) => [s.leadRow, pressed && { backgroundColor: colors.surfaceMuted }]}
@@ -337,6 +358,14 @@ export default function ListScreen() {
                   Last call {formatRelative(lead.lastCallAt)}
                 </Body>
               ) : null}
+              {/* What was written on the lead, as written. The priority badge
+                * beside it is this app's reading of the same words; the words
+                * themselves are what a person scanning the list needs. */}
+              {notes ? (
+                <Body faint style={{ fontSize: 11, marginTop: 1 }} numberOfLines={1}>
+                  {notes}
+                </Body>
+              ) : null}
             </View>
 
             <View style={{ alignItems: "flex-end", gap: 4 }}>
@@ -345,7 +374,8 @@ export default function ListScreen() {
               <AttemptBadge count={lead.attemptCount} max={settings.maxAttempts} />
             </View>
           </Pressable>
-        )}
+          );
+        }}
       />
     </View>
   );

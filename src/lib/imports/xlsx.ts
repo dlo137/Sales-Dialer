@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { startTrace, type Trace } from "@/lib/debug";
+import { NO_FORMATS, readCellFormats, textFromSerial, type CellFormats } from "./xlsxFormats";
 
 /**
  * A small XLSX reader.
@@ -9,9 +10,13 @@ import { startTrace, type Trace } from "@/lib/debug";
  * and do not run well on a phone; this handles the part that matters for lead
  * data — text, numbers and shared strings — in a few hundred bytes of logic.
  *
- * Not supported (deliberately): formulas are read as their cached result, and
- * date-formatted cells come through as their underlying serial number. Neither
- * appears in a phone list, and the preview screen lets you fix anything odd.
+ * Date-formatted cells are converted back into dates. A date is stored as a
+ * plain number with a format on it, and reading the number alone turned a
+ * colleague's "9/11" into "45911" — see ./xlsxFormats.ts.
+ *
+ * Not supported (deliberately): formulas are read as their cached result,
+ * which is what the sheet last showed, and the preview screen lets you fix
+ * anything odd before a row is imported.
  */
 
 const ENTITIES: Record<string, string> = {
@@ -161,7 +166,7 @@ type StreamableFile = { internalStream(type: "string"): StringStream };
 const CELL_RE = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
 
 /** The cell values of one row, from the XML between <row ...> and </row>. */
-function parseCells(inner: string, shared: SharedStrings): string[] {
+function parseCells(inner: string, shared: SharedStrings, formats: CellFormats): string[] {
   const cells: string[] = [];
   let match: RegExpExecArray | null;
   CELL_RE.lastIndex = 0;
@@ -183,6 +188,14 @@ function parseCells(inner: string, shared: SharedStrings): string[] {
     } else {
       // Numbers, dates and cached formula results all live in <v>.
       value = decodeXml(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? "");
+
+      // A date is a number wearing a format. Without this the cell reads as
+      // its serial — "45911" where the sheet showed a day.
+      const styleIndex = Number(/s="(\d+)"/i.exec(attrs)?.[1] ?? "0");
+      const serial = Number(value);
+      if (value !== "" && Number.isFinite(serial) && formats.isDate(styleIndex)) {
+        value = textFromSerial(serial, formats.date1904);
+      }
     }
 
     // Empty cells are omitted from the XML, so pad by column reference to
@@ -222,6 +235,7 @@ function parseCells(inner: string, shared: SharedStrings): string[] {
 function readSheetRows(
   file: StreamableFile,
   shared: SharedStrings,
+  formats: CellFormats,
   limit: number,
 ): Promise<{ rows: string[][]; truncated: boolean }> {
   return new Promise((resolve, reject) => {
@@ -258,7 +272,9 @@ function readSheetRows(
         const open = pending.lastIndexOf("<row", close);
         if (open !== -1) {
           const gt = pending.indexOf(">", open);
-          if (gt !== -1 && gt < close) rows.push(parseCells(pending.slice(gt + 1, close), shared));
+          if (gt !== -1 && gt < close) {
+            rows.push(parseCells(pending.slice(gt + 1, close), shared, formats));
+          }
         }
 
         cursor = close + "</row>".length;
@@ -288,6 +304,24 @@ function readSheetRows(
   });
 }
 
+/**
+ * The workbook's number formats, and which epoch its serials count from.
+ *
+ * A workbook with no styles part is fine: nothing is then a date, which is the
+ * behaviour this reader had before formats were read at all.
+ */
+async function readFormats(zip: JSZip): Promise<CellFormats> {
+  try {
+    const stylesXml = (await zip.file("xl/styles.xml")?.async("string")) ?? null;
+    const workbookXml = (await zip.file("xl/workbook.xml")?.async("string")) ?? "";
+    const date1904 = /date1904="(1|true)"/i.test(workbookXml);
+    return readCellFormats(stylesXml, date1904);
+  } catch {
+    // A malformed styles part must not cost the user their import.
+    return NO_FORMATS;
+  }
+}
+
 export type SheetMatrix = { rows: string[][]; sheetName: string; truncated: boolean };
 
 export async function parseXlsx(data: Uint8Array): Promise<SheetMatrix> {
@@ -303,6 +337,11 @@ export async function parseXlsx(data: Uint8Array): Promise<SheetMatrix> {
 
   const shared = sharedStringTable(sharedXml);
   trace("sharedStrings indexed", { total: shared.total });
+
+  // Read before the sheets as well: a date cell is only a date because of the
+  // format the style table gives it.
+  const formats = await readFormats(zip);
+  trace("cell formats read", { date1904: formats.date1904 });
 
   let candidates = await listSheets(zip);
   if (candidates.length === 0) {
@@ -321,6 +360,7 @@ export async function parseXlsx(data: Uint8Array): Promise<SheetMatrix> {
     const { rows, truncated } = await readSheetRows(
       entry as unknown as StreamableFile,
       shared,
+      formats,
       MAX_ROWS,
     );
     const populated = rows.filter((row) => row.some((cell) => cell !== ""));

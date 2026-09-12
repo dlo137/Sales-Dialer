@@ -4,6 +4,7 @@ import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { CoworkerNotes } from "@/components/CoworkerNotes";
 import { PriorityPanel } from "@/components/LeadPriority";
 import {
   AttemptBadge,
@@ -470,14 +471,12 @@ export default function LeadScreen() {
           />
         </View>
 
-        {lead.notes ? (
-          <View style={{ marginTop: spacing.md }}>
-            <Label>Imported note</Label>
-            <Body muted style={{ fontSize: 13, marginTop: 2 }}>
-              {lead.notes}
-            </Body>
-          </View>
-        ) : null}
+        {/* What arrived with the lead: the sheet's comment and any colleague
+          * columns, both verbatim. The same block the dialer shows, so the
+          * two screens cannot disagree about what was written. */}
+        <View style={{ marginTop: spacing.md }}>
+          <CoworkerNotes stored={lead.coworkerNotes} imported={lead.notes} />
+        </View>
 
         {notes.length === 0 ? (
           <Body faint style={{ fontSize: 12, marginTop: spacing.md }}>
