@@ -4,6 +4,7 @@ import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { PriorityPanel } from "@/components/LeadPriority";
 import {
   AttemptBadge,
   Body,
@@ -331,6 +332,14 @@ export default function LeadScreen() {
             </View>
           </>
         )}
+      </Card>
+
+      {/* Calling priority — the full working, since there is room for it here */}
+      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
+        <Label>Calling priority</Label>
+        <View style={{ marginTop: spacing.sm }}>
+          <PriorityPanel priority={lead.priority} maxAttempts={settings.maxAttempts} detailed />
+        </View>
       </Card>
 
       {/* Temperature */}

@@ -7,6 +7,7 @@ import { Alert, FlatList, Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   AttemptBadge,
+  PriorityBadge,
   Badge,
   Body,
   Button,
@@ -340,6 +341,7 @@ export default function ListScreen() {
 
             <View style={{ alignItems: "flex-end", gap: 4 }}>
               <StatusBadge status={lead.status} isDnc={lead.isDnc} />
+              <PriorityBadge priority={lead.priority} />
               <AttemptBadge count={lead.attemptCount} max={settings.maxAttempts} />
             </View>
           </Pressable>

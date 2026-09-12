@@ -1,66 +1,229 @@
-import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from "expo-audio";
+import {
+  createAudioPlayer,
+  createAudioPlaylist,
+  setAudioModeAsync,
+  type AudioPlayer,
+  type AudioPlaylist,
+} from "expo-audio";
+import { getSettings, type RingbackSound } from "@/services/settings";
 
 /**
- * The ringback the caller hears while waiting for someone to pick up.
+ * What the caller hears while waiting for someone to pick up.
  *
  * Played by the app rather than left to the carrier: plenty of carriers send no
- * early media at all, so waiting sounded exactly like a broken call.
+ * early media at all, so waiting sounded exactly like a broken call. There are
+ * two choices — the plain ring tone, or the rap playlist, which runs one track
+ * into the next and starts again at the top.
  *
  * It lives here rather than on the dialer because it belongs to the call, not
- * to a screen — walking to another tab mid-call must not silence it. The player
- * is created once and reused, so a dialing session does not build a new one per
- * call.
+ * to a screen — walking to another tab mid-call must not silence it. Each
+ * source is built once and reused, so a dialing session does not build a new
+ * one per call.
+ *
+ * Everything here shares one audio session with the live Twilio call, so every
+ * setting below is chosen for what it does to the *call*, not to the sound.
  *
  * Every failure is swallowed. A missing ringback is a worse call, not a failed
  * one, and must never be the reason a call cannot be placed.
  */
 
-let player: AudioPlayer | null = null;
-let configured = false;
+export type { RingbackSound };
 
-function ensurePlayer(): AudioPlayer | null {
-  if (player) return player;
+/** How the dropdown on the dialer names each choice. */
+export const RINGBACK_LABELS: Record<RingbackSound, string> = {
+  ring: "Ring tone",
+  rap: "Rap playlist",
+};
+
+let ringPlayer: AudioPlayer | null = null;
+let rapPlaylist: AudioPlaylist | null = null;
+
+/** Which source is sounding right now, or null when the line is quiet. */
+let sounding: RingbackSound | null = null;
+
+/**
+ * Audio mode for a ringback that plays inside a live call.
+ *
+ * `setAudioModeAsync` reconfigures the one audio session the whole process
+ * shares — the session the Twilio call is running on — so the only settings
+ * safe here are ones a call can live with:
+ *
+ *   - `allowsRecording` is what picks the session category: true gives
+ *     `.playAndRecord`, false gives `.playback`. It defaults to false, and
+ *     that default was silencing calls — `.playback` carries no input route at
+ *     all, so asking for it pulled the microphone out from under a call that
+ *     was already up.
+ *   - `shouldRouteThroughEarpiece` is not about the sound either. On iOS,
+ *     leaving it false adds `.defaultToSpeaker`, which throws a live call onto
+ *     the loudspeaker. On Android it is worse and unconditional: false sets
+ *     the audio manager to `MODE_NORMAL` with the speakerphone on, dropping
+ *     the call out of the communication mode it needs. A call belongs in the
+ *     earpiece on both.
+ *   - `mixWithOthers` claims no exclusive focus, so the ringback shares the
+ *     route instead of interrupting the call to take it. It also keeps the
+ *     session options non-empty, which is what makes expo-audio set the
+ *     category without resetting the mode — Twilio's `.voiceChat` mode, and
+ *     with it the echo cancellation, survives.
+ *   - `playsInSilentMode` keeps the ringback audible with the ringer switch
+ *     off, which is how a phone in a pocket usually is.
+ *
+ * The microphone is already granted by this point: the provider's preflight
+ * asks for it before the call is placed, so nothing here raises a prompt.
+ */
+const CALL_SAFE_AUDIO_MODE = {
+  allowsRecording: true,
+  shouldRouteThroughEarpiece: true,
+  playsInSilentMode: true,
+  interruptionMode: "mixWithOthers",
+} as const;
+
+function ensureRingPlayer(): AudioPlayer | null {
+  if (ringPlayer) return ringPlayer;
   try {
     // Required here rather than at module scope: the bundler resolves the mp3
     // to an asset, but the Node test runner would try to parse it as source
     // just for importing this file.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const source = require("../../../assets/sound/ring.mp3");
-    player = createAudioPlayer(source);
-    player.loop = true;
-    return player;
+
+    /**
+     * `keepAudioSessionActive` is the whole reason a call survives its own
+     * ringback.
+     *
+     * Without it, pausing this player deactivates the shared audio session —
+     * and the pause happens the instant the far end picks up, on a session the
+     * call is still using. The call stayed connected with its audio torn out:
+     * a second or two of whoever answered, then silence. Voicemail greetings
+     * and IVR menus made it plain, because they talk from the moment they
+     * answer; a person just sounded like they had hung up.
+     *
+     * Nothing here deactivates the session afterwards. The call owns it and
+     * outlives the ringback, so tearing it down is the call's business — this
+     * only ever borrows it to play a tone.
+     */
+    ringPlayer = createAudioPlayer(source, { keepAudioSessionActive: true });
+    ringPlayer.loop = true;
+    return ringPlayer;
   } catch {
     return null;
   }
 }
 
-export async function startRingback(): Promise<void> {
-  const audio = ensurePlayer();
+function ensureRapPlaylist(): AudioPlaylist | null {
+  if (rapPlaylist) return rapPlaylist;
+  try {
+    /**
+     * Listed rather than read off the folder: the bundler resolves every asset
+     * at build time, so there is no directory to enumerate on the device. A
+     * track added to assets/sound/rap needs a line here to ship with the app.
+     *
+     * The order is the order they play in.
+     */
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const sources = [
+      require("../../../assets/sound/rap/bounce.mp3"),
+      require("../../../assets/sound/rap/double_date.mp3"),
+      require("../../../assets/sound/rap/servin.mp3"),
+      require("../../../assets/sound/rap/winner.mp3"),
+    ];
+    /* eslint-enable @typescript-eslint/no-require-imports */
+
+    /**
+     * `loop: "all"` is what makes this a playlist rather than four separate
+     * sounds: each track runs into the next, and the last one wraps back to
+     * the first, so a long wait never lands in silence.
+     *
+     * A playlist takes no `keepAudioSessionActive`, and does not need one:
+     * unlike a player, pausing it never deactivates the shared session, so it
+     * cannot take a live call's audio down with it.
+     */
+    rapPlaylist = createAudioPlaylist({ sources, loop: "all" });
+    return rapPlaylist;
+  } catch {
+    return null;
+  }
+}
+
+async function soundRing(): Promise<void> {
+  const audio = ensureRingPlayer();
   if (!audio) return;
 
-  try {
-    if (!configured) {
-      // `mixWithOthers` matters: the Twilio call already owns the audio
-      // session, and asking for exclusive focus here would fight it for the
-      // route. `playsInSilentMode` keeps the ringback audible with the ringer
-      // switch off, which is how a phone in a pocket usually is.
-      await setAudioModeAsync({ playsInSilentMode: true, interruptionMode: "mixWithOthers" });
-      configured = true;
-    }
+  // Always from the top: a second call in a session would otherwise resume
+  // wherever the previous one was stopped.
+  await audio.seekTo(0);
+  audio.play();
+}
 
-    // Always from the top: a second call in a session would otherwise resume
-    // wherever the previous one was stopped.
-    await audio.seekTo(0);
-    audio.play();
+async function soundRap(): Promise<void> {
+  const playlist = ensureRapPlaylist();
+  if (!playlist) return;
+
+  // Back to the first track for each call, so every wait opens the same way
+  // rather than picking up mid-verse from the last one.
+  playlist.skipTo(0);
+  await playlist.seekTo(0);
+  playlist.play();
+}
+
+export async function startRingback(
+  sound: RingbackSound = getSettings().ringbackSound,
+): Promise<void> {
+  // Applied per call rather than once per process: the call reconfigures the
+  // session as it comes up, so how the session was left by the first call of a
+  // dialing session says nothing about the fifth — and a configure that failed
+  // once would otherwise never be retried.
+  try {
+    await setAudioModeAsync(CALL_SAFE_AUDIO_MODE);
+  } catch {
+    // Playing on whatever session the call already has beats not playing; a
+    // thrown error mid-dial is neither.
+  }
+
+  try {
+    if (sound === "rap") await soundRap();
+    else await soundRing();
+    sounding = sound;
   } catch {
     // Silence is survivable; a thrown error mid-dial is not.
   }
 }
 
+/**
+ * Stop the ringback, leaving the call's audio session alone.
+ *
+ * Safe to call repeatedly, and safe to call mid-call: the lifecycle reports
+ * several endings for one call and every one of them stops the ringback, and
+ * the earliest of them — answering — happens while the call still needs the
+ * session this player is sharing.
+ *
+ * Both sources are stopped, not just the one believed to be sounding, so a
+ * choice changed at an awkward moment cannot leave one of them playing over a
+ * live call.
+ */
 export function stopRingback(): void {
+  sounding = null;
   try {
-    player?.pause();
+    ringPlayer?.pause();
   } catch {
     // Nothing to do — the call is what matters.
   }
+  try {
+    rapPlaylist?.pause();
+  } catch {
+    // Same: the call is what matters.
+  }
+}
+
+/**
+ * Change what is playing, for a choice made mid-call.
+ *
+ * Only acts while the ringback is actually sounding — someone picking a
+ * soundtrack between calls has changed a setting, and starting a ring tone in
+ * their hand to announce it would be a surprise, not feedback. The next call
+ * reads the setting and opens with it.
+ */
+export async function switchRingback(sound: RingbackSound): Promise<void> {
+  if (sounding === null || sounding === sound) return;
+  stopRingback();
+  await startRingback(sound);
 }

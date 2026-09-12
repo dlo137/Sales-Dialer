@@ -54,8 +54,12 @@ export const leads = sqliteTable(
      *
      * A shared call sheet carries a column per person, headed by their
      * initials, holding their own shorthand. It is their record rather than
-     * this app's, so it is kept verbatim and never parsed into outcomes —
-     * "na" means whatever they meant by it.
+     * this app's, so it is stored verbatim and never rewritten.
+     *
+     * lib/dialing/priority.ts reads it to rank the queue, but only through the
+     * vocabulary in lib/dialing/comments.ts and only where the meaning is
+     * known: anything unrecognised ranks as neutral rather than being given a
+     * meaning it never had.
      */
     coworkerNotes: text("coworker_notes"),
 

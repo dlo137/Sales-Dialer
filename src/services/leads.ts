@@ -3,6 +3,7 @@ import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type Lead } from "@/db/schema";
 import { cityPredicate } from "@/lib/dialing/engine";
 import { DEFAULT_TEMPERATURE, TERMINAL_STATUS_SQL } from "@/lib/dialing/outcomes";
+import { scoreLead, type LeadPriority } from "@/lib/dialing/priority";
 import { formatPhoneForDisplay, parsePhone, phoneSearchKey } from "@/lib/phone";
 import type { LeadFieldsInput, LeadQuery } from "@/services/types";
 import { getSettings } from "./settings";
@@ -19,6 +20,14 @@ import { suppressPhone } from "./suppression";
 export type LeadRow = Lead & {
   phoneDisplay: string;
   phoneSecondaryDisplay: string;
+  /**
+   * Where this lead sits in the calling order, and why.
+   *
+   * Derived on read rather than stored, so it follows the comments and the
+   * call history without anything having to remember to recalculate it. The
+   * work is string handling on one row — see lib/dialing/priority.ts.
+   */
+  priority: LeadPriority;
 };
 
 export function decorate(lead: Lead): LeadRow {
@@ -26,6 +35,7 @@ export function decorate(lead: Lead): LeadRow {
     ...lead,
     phoneDisplay: formatPhoneForDisplay(lead.phonePrimary, lead.phonePrimaryRaw),
     phoneSecondaryDisplay: formatPhoneForDisplay(lead.phoneSecondary, lead.phoneSecondaryRaw),
+    priority: scoreLead(lead),
   };
 }
 

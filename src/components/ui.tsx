@@ -12,7 +12,17 @@ import {
   type TextStyle,
   type ViewStyle,
 } from "react-native";
-import { colors, radius, spacing, statusColor, STATUS_LABELS, temperatureColor, type } from "@/theme";
+import type { LeadPriority } from "@/lib/dialing/priority";
+import {
+  colors,
+  priorityColor,
+  radius,
+  spacing,
+  statusColor,
+  STATUS_LABELS,
+  temperatureColor,
+  type,
+} from "@/theme";
 
 /** The small set of primitives this app needs, kept in one place. */
 
@@ -176,6 +186,28 @@ export function TemperatureDot({ temperature, size = 8 }: { temperature: string;
         borderRadius: size / 2,
         backgroundColor: temperatureColor[temperature] ?? colors.textFaint,
       }}
+    />
+  );
+}
+
+/**
+ * Where a lead sits in the calling order.
+ *
+ * Tier and score together: the tier is what a caller acts on, the number is
+ * what makes two leads in the same tier comparable — and what makes an order
+ * that looks odd checkable rather than mysterious.
+ */
+export function PriorityBadge({ priority }: { priority: LeadPriority }) {
+  const c = priorityColor[priority.tier] ?? priorityColor.neutral;
+  return (
+    <Badge
+      label={
+        priority.tier === "excluded"
+          ? priority.tierLabel
+          : `${priority.tierLabel} · ${priority.score}`
+      }
+      fg={c.fg}
+      bg={c.bg}
     />
   );
 }

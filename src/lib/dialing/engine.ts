@@ -1,8 +1,9 @@
-import { and, asc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db";
 import { leads, suppressionList, type Lead } from "@/db/schema";
 import { getSettings } from "@/services/settings";
 import { TERMINAL_STATUSES } from "./outcomes";
+import { rankLead, scoreLead, type LeadPriority } from "./priority";
 import { checkEligibility, type EligibilityResult } from "./rules";
 
 /**
@@ -12,6 +13,14 @@ import { checkEligibility, type EligibilityResult } from "./rules";
  * SQL mirrors the pure rules in ./rules.ts, and `assertDialable` re-checks a
  * lead against those same rules immediately before a call is placed — the
  * browser's idea of the queue is never trusted.
+ *
+ * Two gates, in order. SQL answers "may this lead be dialed at all" — archived,
+ * DNC, suppressed, out of attempts, waiting on a retry. Then ./priority.ts
+ * reads the team's comments, which SQL cannot: it drops the leads somebody has
+ * closed out (booked, not interested, bad number) and ranks the rest by how
+ * likely they are to put a live person on the phone. Every read goes through
+ * one of those paths, so the queue, the preview and the counts cannot disagree
+ * about who is callable.
  */
 
 export type QueueOptions = {
@@ -77,101 +86,250 @@ function eligibilityPredicate(
 }
 
 /**
- * Ordering that produces the required pass-based behaviour:
+ * Base order the ranking builds on, which produces the pass-based behaviour:
  *
  *   John #1, Sarah #1, Mike #1, ... then John #2, Sarah #2, Mike #2
  *
  * Sorting by attempt_count first drains every first attempt before any second
  * attempt starts; `next_attempt_at` then keeps a retry from jumping the queue.
+ * Priority reorders leads *within* a pass — see `rankedRefs`.
  */
-function queueOrder(shuffle: boolean) {
-  return shuffle
-    ? [asc(leads.attemptCount), sql`RANDOM()`]
-    : [asc(leads.attemptCount), asc(sql`COALESCE(${leads.nextAttemptAt}, 0)`), asc(leads.id)];
+function queueOrder() {
+  return [asc(leads.attemptCount), asc(sql`COALESCE(${leads.nextAttemptAt}, 0)`), asc(leads.id)];
 }
 
-/** The next lead to dial, or null when the list is finished for now. */
-export function getNextEligibleLead({
-  listId,
-  excludeLeadId,
-  nowSeconds = Math.floor(Date.now() / 1000),
-  cities,
-  skipLeadIds,
-}: QueueOptions): Lead | null {
+/** Just enough of a lead to put it through the comment gate and rank it. */
+const RANKING_COLUMNS = {
+  id: leads.id,
+  notes: leads.notes,
+  coworkerNotes: leads.coworkerNotes,
+  lastOutcome: leads.lastOutcome,
+  attemptCount: leads.attemptCount,
+  phoneSecondary: leads.phoneSecondary,
+  nextAttemptAt: leads.nextAttemptAt,
+};
+
+/**
+ * Whether a lead carries any comment at all.
+ *
+ * The one shortcut the comment gate allows: only a comment can exclude a
+ * lead, and an uncommented lead always scores the neutral anchor. So a count
+ * never has to read the uncommented rows — SQLite counts them where they are,
+ * and only the commented ones come back — and a top-of-queue read only needs
+ * enough of them to fill the top. On a list a team has partly worked, that is
+ * most of the rows never leaving the database.
+ */
+const HAS_COMMENTS = sql`(COALESCE(${leads.notes}, '') <> '' OR COALESCE(${leads.coworkerNotes}, '') <> '')`;
+const NO_COMMENTS = sql`(COALESCE(${leads.notes}, '') = '' AND COALESCE(${leads.coworkerNotes}, '') = '')`;
+
+/** The alternate number is the only other thing that moves an uncommented lead. */
+const HAS_SECOND_NUMBER = sql`COALESCE(${leads.phoneSecondary}, '') <> ''`;
+const NO_SECOND_NUMBER = sql`COALESCE(${leads.phoneSecondary}, '') = ''`;
+
+export type RankedLead = { lead: Lead; priority: LeadPriority };
+
+/** A place in the queue, before the lead itself has been fetched. */
+type RankedRef = {
+  id: number;
+  attemptCount: number;
+  score: number;
+  /** Kept so a retry that came due earlier still goes first. */
+  readyAt: number;
+};
+
+/**
+ * The queue as a ranked list of ids, best chance of a live conversation first.
+ *
+ * Ranking reads only the few columns it needs, and whole leads are fetched
+ * afterwards for the handful actually being shown. The dialer re-reads this
+ * every second while a call is up, and hauling every column of every callable
+ * lead that often is the difference between a queue that keeps up and one that
+ * stutters.
+ *
+ * Attempt passes stay the outer key. The queue's standing promise is that
+ * every first attempt happens before any second, so priority sorts leads
+ * within a pass rather than across passes — which also keeps the score honest:
+ * the number shown against a lead orders it against the leads it is actually
+ * competing with.
+ *
+ * Comment-excluded leads are dropped here, so nothing downstream can hand one
+ * back.
+ */
+function rankedRefs(
+  {
+    listId,
+    nowSeconds = Math.floor(Date.now() / 1000),
+    cities,
+    skipLeadIds,
+  }: QueueOptions,
+  /** Only the top of the queue is needed — see the bounded reads below. */
+  limit?: number,
+): RankedRef[] {
   const { shuffleEnabled, maxAttempts } = getSettings();
+  const db = getDb();
   const base = eligibilityPredicate(listId, maxAttempts, nowSeconds, cities);
 
   // Skipped leads come out of the running order entirely. Holding back only
   // the lead on screen made the queue alternate between two people forever:
   // skip A and B is next, skip B and A is next again.
   const skipped = skipLeadIds?.length ? notInArray(leads.id, skipLeadIds) : undefined;
-  const where = and(base, excludeLeadId ? ne(leads.id, excludeLeadId) : undefined, skipped)!;
 
-  const row = getDb()
-    .select()
+  const read = (where: SQL, rows?: number) => {
+    const query = db.select(RANKING_COLUMNS).from(leads).where(where).orderBy(...queueOrder());
+    return rows === undefined ? query.all() : query.limit(rows).all();
+  };
+
+  /**
+   * Asking for the top of the queue does not need every lead read.
+   *
+   * Uncommented leads all score the same, so only the first `limit` of them
+   * can reach the top — and they split in two, because an alternate number is
+   * worth a little. Reading `limit` from each group is exact: within a group
+   * the score is constant, so `queueOrder` already has them in final order.
+   * The commented leads are read in full, and there are far fewer of them.
+   */
+  const candidates =
+    limit === undefined
+      ? read(and(base, skipped)!)
+      : [
+          ...read(and(base, skipped, HAS_COMMENTS)!),
+          ...read(and(base, skipped, NO_COMMENTS, HAS_SECOND_NUMBER)!, limit),
+          ...read(and(base, skipped, NO_COMMENTS, NO_SECOND_NUMBER)!, limit),
+        ];
+
+  const refs: RankedRef[] = [];
+  for (const row of candidates) {
+    const { score, excluded } = rankLead(row);
+    if (excluded) continue;
+    refs.push({
+      id: row.id,
+      attemptCount: row.attemptCount,
+      score,
+      readyAt: row.nextAttemptAt ?? 0,
+    });
+  }
+
+  return refs.sort((a, b) => {
+    if (a.attemptCount !== b.attemptCount) return a.attemptCount - b.attemptCount;
+    if (a.score !== b.score) return b.score - a.score;
+    if (shuffleEnabled) return Math.random() - 0.5;
+    // Bounded reads arrive in three batches, so `queueOrder`'s remaining keys
+    // are applied here rather than relied on from the query.
+    if (a.readyAt !== b.readyAt) return a.readyAt - b.readyAt;
+    return a.id - b.id;
+  });
+}
+
+/** The leads behind a set of ids, keyed by id — one query, any order. */
+function leadsById(ids: number[]): Map<number, Lead> {
+  const rows = getDb().select().from(leads).where(inArray(leads.id, ids)).all();
+  return new Map(rows.map((lead) => [lead.id, lead]));
+}
+
+/** Turn ranked ids into leads, keeping the ranked order. */
+function hydrate(refs: RankedRef[]): RankedLead[] {
+  if (refs.length === 0) return [];
+
+  const rows = leadsById(refs.map((ref) => ref.id));
+  const ranked: RankedLead[] = [];
+
+  for (const ref of refs) {
+    const lead = rows.get(ref.id);
+    // A lead deleted between the two reads simply is not in the queue.
+    if (lead) ranked.push({ lead, priority: scoreLead(lead) });
+  }
+
+  return ranked;
+}
+
+/**
+ * Count the leads matching a predicate that the comment gate also lets through.
+ *
+ * A plain `count(*)` cannot answer this — whether a lead is excluded depends
+ * on reading its comments — so the rows are read, but only the columns the
+ * ranking needs. The dialer refreshes these counts once a second while a call
+ * is up, which is why they do not haul whole leads.
+ */
+function countDialable(where: SQL): number {
+  const db = getDb();
+
+  const uncommented = db
+    .select({ count: sql<number>`count(*)` })
     .from(leads)
-    .where(where)
-    .orderBy(...queueOrder(shuffleEnabled))
-    .limit(1)
+    .where(and(where, NO_COMMENTS)!)
     .get();
+
+  const commented = db
+    .select(RANKING_COLUMNS)
+    .from(leads)
+    .where(and(where, HAS_COMMENTS)!)
+    .all();
+
+  return (uncommented?.count ?? 0) + commented.filter((row) => !rankLead(row).excluded).length;
+}
+
+/**
+ * The whole callable queue for a list, ranked.
+ *
+ * The one read every other queue function is built on, so "who is next",
+ * "what is coming up" and "how many are ready" always answer the same
+ * question.
+ */
+export function rankedQueue(options: QueueOptions, limit?: number): RankedLead[] {
+  const refs = rankedRefs(options, limit);
+  return hydrate(limit === undefined ? refs : refs.slice(0, limit));
+}
+
+/** The next lead to dial, or null when the list is finished for now. */
+export function getNextEligibleLead(options: QueueOptions): Lead | null {
+  // Two, not one: the lead being held back may well be the top of the queue.
+  const refs = rankedRefs(options, options.excludeLeadId ? 2 : 1);
+  if (refs.length === 0) return null;
 
   // Holding a lead back is only a tie-breaker: if they are the only one left,
   // they are still callable (the retry delay already spaced the attempts out).
   //
-  // Skips are not a tie-breaker and survive this fallback. Dropping them here
-  // would hand back someone already passed over, and would also hide the
-  // "everyone has been skipped" case that starts the next pass.
-  if (!row && excludeLeadId) {
-    return (
-      getDb()
-        .select()
-        .from(leads)
-        .where(and(base, skipped)!)
-        .orderBy(...queueOrder(shuffleEnabled))
-        .limit(1)
-        .get() ?? null
-    );
-  }
+  // Skips are not a tie-breaker and are already gone from the ranked queue.
+  // Dropping them here would hand back someone already passed over, and would
+  // also hide the "everyone has been skipped" case that starts the next pass.
+  const { excludeLeadId } = options;
+  const ref = excludeLeadId
+    ? (refs.find((candidate) => candidate.id !== excludeLeadId) ?? refs[0])
+    : refs[0];
 
-  return row ?? null;
+  return leadsById([ref.id]).get(ref.id) ?? null;
 }
 
-/** Up-next preview for the dialer sidebar. */
+/** Up-next preview for the dialer, in the order the dialer will call them. */
 export function getQueuePreview(
   listId: number,
   limit = 12,
   nowSeconds = Math.floor(Date.now() / 1000),
   cities?: string[] | null,
 ): Lead[] {
-  const { shuffleEnabled, maxAttempts } = getSettings();
-  return getDb()
-    .select()
-    .from(leads)
-    .where(eligibilityPredicate(listId, maxAttempts, nowSeconds, cities))
-    .orderBy(...queueOrder(shuffleEnabled))
-    .limit(limit)
-    .all();
+  return rankedQueue({ listId, nowSeconds, cities }, limit).map((entry) => entry.lead);
 }
 
-/** How many leads in this list are still callable at some point. */
+/**
+ * How many leads in this list are still callable at some point.
+ *
+ * Counted through the comment gate, like the queue itself: a list whose
+ * remaining leads are all booked or closed out has none remaining, and saying
+ * otherwise sends the user looking for leads the dialer will never offer.
+ */
 export function countRemaining(listId: number, cities?: string[] | null): number {
   const { maxAttempts } = getSettings();
-  const row = getDb()
-    .select({ count: sql<number>`count(*)` })
-    .from(leads)
-    .where(
-      and(
-        eq(leads.listId, listId),
-        eq(leads.isArchived, false),
-        eq(leads.isDnc, false),
-        sql`${leads.phonePrimary} IS NOT NULL AND ${leads.phonePrimary} <> ''`,
-        notInArray(leads.status, TERMINAL_STATUSES as unknown as string[]),
-        sql`${leads.attemptCount} < ${maxAttempts}`,
-        cityPredicate(cities),
-      )!,
-    )
-    .get();
-  return row?.count ?? 0;
+  return countDialable(
+    and(
+      eq(leads.listId, listId),
+      eq(leads.isArchived, false),
+      eq(leads.isDnc, false),
+      sql`${leads.phonePrimary} IS NOT NULL AND ${leads.phonePrimary} <> ''`,
+      notInArray(leads.status, TERMINAL_STATUSES as unknown as string[]),
+      sql`${leads.attemptCount} < ${maxAttempts}`,
+      cityPredicate(cities),
+    )!,
+  );
 }
 
 /** How many are callable *right now* (retry delays already elapsed). */
@@ -181,12 +339,7 @@ export function countReadyNow(
   cities?: string[] | null,
 ): number {
   const { maxAttempts } = getSettings();
-  const row = getDb()
-    .select({ count: sql<number>`count(*)` })
-    .from(leads)
-    .where(eligibilityPredicate(listId, maxAttempts, nowSeconds, cities))
-    .get();
-  return row?.count ?? 0;
+  return countDialable(eligibilityPredicate(listId, maxAttempts, nowSeconds, cities));
 }
 
 /** Soonest moment a held-back lead becomes callable again, or null. */
@@ -196,22 +349,36 @@ export function nextRetryAvailableAt(
   cities?: string[] | null,
 ): number | null {
   const { maxAttempts } = getSettings();
-  const row = getDb()
-    .select({ at: sql<number>`min(${leads.nextAttemptAt})` })
+  const db = getDb();
+  const waiting = and(
+    eq(leads.listId, listId),
+    eq(leads.isArchived, false),
+    eq(leads.isDnc, false),
+    notInArray(leads.status, TERMINAL_STATUSES as unknown as string[]),
+    sql`${leads.attemptCount} < ${maxAttempts}`,
+    sql`${leads.nextAttemptAt} > ${nowSeconds}`,
+    cityPredicate(cities),
+  )!;
+
+  // An uncommented lead can never be excluded, so SQL can take the minimum
+  // over all of them at once.
+  const plain = db
+    .select({ at: sql<number | null>`min(${leads.nextAttemptAt})` })
     .from(leads)
-    .where(
-      and(
-        eq(leads.listId, listId),
-        eq(leads.isArchived, false),
-        eq(leads.isDnc, false),
-        notInArray(leads.status, TERMINAL_STATUSES as unknown as string[]),
-        sql`${leads.attemptCount} < ${maxAttempts}`,
-        sql`${leads.nextAttemptAt} > ${nowSeconds}`,
-        cityPredicate(cities),
-      )!,
-    )
+    .where(and(waiting, NO_COMMENTS)!)
     .get();
-  return row?.at ?? null;
+
+  let soonest = plain?.at ?? null;
+
+  // The commented ones have to be read, so that an excluded lead cannot set
+  // the time the dialer sits waiting for.
+  for (const row of db.select(RANKING_COLUMNS).from(leads).where(and(waiting, HAS_COMMENTS)!).all()) {
+    if (row.nextAttemptAt === null) continue;
+    if (rankLead(row).excluded) continue;
+    if (soonest === null || row.nextAttemptAt < soonest) soonest = row.nextAttemptAt;
+  }
+
+  return soonest;
 }
 
 export function isPhoneSuppressed(e164: string | null | undefined): boolean {
@@ -247,6 +414,10 @@ export function assertDialable(
 
   const phone = line === "secondary" ? lead.phoneSecondary : lead.phonePrimary;
   const { maxAttempts } = getSettings();
+  // A lead a colleague has closed out is refused here too, not only left out
+  // of the queue. "Exclude completely" has to hold for a call placed by hand
+  // from the lead screen, which never goes near the queue.
+  const { excluded } = rankLead(lead);
 
   /**
    * The alternate number carries its own attempt on top of the primary budget.
@@ -269,6 +440,7 @@ export function assertDialable(
       // A manual "call now" press should override a pending retry delay; the
       // attempt budget below is what actually protects the lead.
       nextAttemptAt: null,
+      commentExclusion: excluded ? { label: excluded.label, note: excluded.note } : null,
     },
     budget,
     nowSeconds,

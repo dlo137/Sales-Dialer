@@ -1,12 +1,15 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, View } from "react-native";
 import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
+import { RingbackPicker } from "@/components/RingbackPicker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Body, Button, Card, Divider, Input, Label, SectionHeader } from "@/components/ui";
 import { formatDate } from "@/lib/format";
 import { formatPhoneForDisplay } from "@/lib/phone";
 import { useQuery } from "@/lib/use-query";
+import { describeCallProvider } from "@/lib/calling";
+import { switchRingback, type RingbackSound } from "@/lib/calling/ringtone";
 import { getApiKey, setApiKey } from "@/services/ocr";
 import { getSettings, updateSettings, type AppSettings } from "@/services/settings";
 import { listSuppressed, suppressPhone, unsuppressPhone } from "@/services/suppression";
@@ -21,6 +24,9 @@ export default function SettingsScreen() {
 
   const { settings, suppressed } = data;
 
+  // Which provider carries the call is fixed for the life of the binary.
+  const callProvider = useMemo(() => describeCallProvider(), []);
+
   const [apiKey, setKeyValue] = useState("");
   const [keySaved, setKeySaved] = useState(false);
   const [newNumber, setNewNumber] = useState("");
@@ -32,6 +38,18 @@ export default function SettingsScreen() {
   function set<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
     updateSettings({ [key]: value } as Partial<AppSettings>);
     refresh();
+  }
+
+  /**
+   * Change the waiting sound.
+   *
+   * Saved like any other setting, and handed to the ringback as well: if a
+   * call happens to be ringing while this is changed, that call's sound swaps
+   * over rather than the change waiting for the call after it.
+   */
+  function setRingback(sound: RingbackSound) {
+    set("ringbackSound", sound);
+    void switchRingback(sound);
   }
 
   function bumpNumber(key: keyof AppSettings, delta: number, min: number, max: number) {
@@ -119,20 +137,26 @@ export default function SettingsScreen() {
           onDecrement={() => bumpNumber("fastModeDelay", -1, 0, 60)}
           onIncrement={() => bumpNumber("fastModeDelay", 1, 0, 60)}
         />
-        <Stepper
-          label="Retry delay"
-          suffix="min"
-          hint="How long an unanswered lead waits before its second attempt — this is what stops the same person being called twice in a row."
-          value={Math.round(settings.retryDelay / 60)}
-          onDecrement={() => set("retryDelay", Math.max(0, settings.retryDelay - 300))}
-          onIncrement={() => set("retryDelay", Math.min(86_400, settings.retryDelay + 300))}
-        />
+
+        <Divider style={{ marginVertical: spacing.md }} />
+
+        <Label>While the phone rings</Label>
+        <View style={{ flexDirection: "row", marginTop: spacing.sm }}>
+          <RingbackPicker value={settings.ringbackSound} onChange={setRingback} />
+        </View>
+        <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
+          What you hear waiting for someone to pick up. The rap playlist runs one track into the
+          next and starts over at the end. Only you hear it — it is never sent down the call.
+          {callProvider.inApp
+            ? ""
+            : " This build hands calls to the phone app, which plays its own ringing, so nothing here will sound until in-app calling is available."}
+        </Body>
 
         <Divider style={{ marginVertical: spacing.md }} />
 
         <Toggle
           label="Shuffle mode"
-          hint="Randomize order within each attempt pass"
+          hint="Randomize the order of equally-ranked leads within each attempt pass"
           value={settings.shuffleEnabled}
           onChange={(v) => set("shuffleEnabled", v)}
         />
@@ -144,7 +168,7 @@ export default function SettingsScreen() {
         />
         <Toggle
           label="Call diagnostics"
-          hint="Record each step of a call, with timings, to find where one fails"
+          hint="Show the step-by-step log of a call, with timings. Steps are always recorded, so this can be switched on after a call has already failed."
           value={settings.callDiagnostics}
           onChange={(v) => set("callDiagnostics", v)}
         />

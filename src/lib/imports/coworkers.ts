@@ -6,9 +6,11 @@
  * to no lead field, so they used to be dropped on import, taking with them the
  * only record of who had already tried this person and how it went.
  *
- * They are kept verbatim. The shorthand is theirs, not this app's, and
- * guessing that "na" means no answer would put invented outcomes into someone
- * else's record.
+ * They are kept verbatim, and nothing here interprets them: the shorthand is
+ * theirs, not this app's. ../dialing/comments.ts is the one place that reads a
+ * meaning out of it, for ranking the queue, and it only recognises the terms
+ * the team actually uses — anything else ranks as neutral rather than being
+ * given a meaning it never had.
  */
 
 /**

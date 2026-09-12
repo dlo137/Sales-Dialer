@@ -10,13 +10,14 @@ import { setDefaultPhoneRegion } from "@/lib/phone";
  * of the app never touches raw strings.
  */
 
+/** The ringback the dialer plays: the plain tone, or the rap playlist. */
+export type RingbackSound = "ring" | "rap";
+
 export type AppSettings = {
   /** The headline rule: never more than two automatic attempts. */
   maxAttempts: number;
   /** Seconds of countdown between calls in continuous mode. */
   betweenCallDelay: number;
-  /** Seconds before an unanswered lead may be retried. */
-  retryDelay: number;
   dialingMode: "manual" | "continuous" | "fast";
   shuffleEnabled: boolean;
   fastModeDelay: number;
@@ -26,24 +27,26 @@ export type AppSettings = {
   hapticsEnabled: boolean;
   /** Record each step of a call attempt and show it on the dialer. */
   callDiagnostics: boolean;
+  /** What the caller hears while waiting for someone to pick up. */
+  ringbackSound: RingbackSound;
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
   maxAttempts: DEFAULT_MAX_ATTEMPTS,
   betweenCallDelay: 5,
-  retryDelay: 900,
   dialingMode: "manual",
   shuffleEnabled: false,
   fastModeDelay: 2,
   phoneRegion: "US",
   hapticsEnabled: true,
   callDiagnostics: false,
+  ringbackSound: "ring",
 };
 
 const KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[];
 
 const BOOLEAN_KEYS: (keyof AppSettings)[] = ["shuffleEnabled", "hapticsEnabled", "callDiagnostics"];
-const STRING_KEYS: (keyof AppSettings)[] = ["dialingMode", "phoneRegion"];
+const STRING_KEYS: (keyof AppSettings)[] = ["dialingMode", "phoneRegion", "ringbackSound"];
 
 function toStorage(value: unknown): string {
   return typeof value === "boolean" ? (value ? "1" : "0") : String(value);
@@ -65,11 +68,11 @@ function sanitize(input: Record<string, unknown>): AppSettings {
 
   const mode = String(input.dialingMode);
   const region = String(input.phoneRegion ?? "US").toUpperCase();
+  const sound = String(input.ringbackSound);
 
   return {
     maxAttempts: clamp(input.maxAttempts, 1, 5, DEFAULT_SETTINGS.maxAttempts),
     betweenCallDelay: clamp(input.betweenCallDelay, 0, 300, DEFAULT_SETTINGS.betweenCallDelay),
-    retryDelay: clamp(input.retryDelay, 0, 86_400, DEFAULT_SETTINGS.retryDelay),
     dialingMode:
       mode === "continuous" || mode === "fast" || mode === "manual"
         ? (mode as AppSettings["dialingMode"])
@@ -79,6 +82,7 @@ function sanitize(input: Record<string, unknown>): AppSettings {
     phoneRegion: /^[A-Z]{2}$/.test(region) ? region : DEFAULT_SETTINGS.phoneRegion,
     hapticsEnabled: Boolean(input.hapticsEnabled),
     callDiagnostics: Boolean(input.callDiagnostics),
+    ringbackSound: sound === "rap" ? "rap" : DEFAULT_SETTINGS.ringbackSound,
   };
 }
 

@@ -13,7 +13,8 @@ import { colors, radius, spacing } from "@/theme";
  *
  * The shorthand is shown exactly as written. "na" is theirs to mean, and
  * translating it into this app's outcomes would be inventing a record nobody
- * actually made.
+ * actually made. What the queue makes of these notes is shown separately, by
+ * the priority panel below, where the reasoning is visible and checkable.
  */
 
 /**

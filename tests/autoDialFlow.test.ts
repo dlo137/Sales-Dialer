@@ -67,7 +67,7 @@ describe("a full no-answer cycle on one lead", () => {
     db.delete(callAttempts).run();
     db.delete(leads).run();
     db.delete(leadLists).run();
-    updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, retryDelay: 900 });
+    updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2 });
 
     const now = NOW();
     listId = db

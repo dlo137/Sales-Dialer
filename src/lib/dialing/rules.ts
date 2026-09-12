@@ -24,6 +24,15 @@ export type EligibilityInput = {
   /** True when the number appears in the global suppression list. */
   isSuppressed?: boolean;
   nextAttemptAt?: number | null;
+  /**
+   * Why a team comment closes this lead out, if one does — booked by a
+   * colleague, not interested, a bad number.
+   *
+   * Passed in rather than read here: what the shorthand on a shared sheet
+   * means is ./comments.ts's business, and these rules only have to honour the
+   * verdict. See ./priority.ts for how it is reached.
+   */
+  commentExclusion?: { label: string; note: string } | null;
 };
 
 export type EligibilityResult = {
@@ -38,6 +47,7 @@ export type EligibilityResult = {
     | "max_attempts"
     | "terminal_status"
     | "outcome_not_retryable"
+    | "comment_excluded"
     | "scheduled_later";
   message?: string;
 };
@@ -70,6 +80,13 @@ export function checkEligibility(
   }
   if (!lead.phoneE164) {
     return { eligible: false, reason: "invalid_phone", message: "No valid phone number" };
+  }
+  if (lead.commentExclusion) {
+    return {
+      eligible: false,
+      reason: "comment_excluded",
+      message: `${lead.commentExclusion.label} in the team notes ("${lead.commentExclusion.note}")`,
+    };
   }
   if (isTerminalStatus(lead.status)) {
     return {
@@ -133,9 +150,13 @@ export function shouldRetryLead(
 }
 
 /**
- * When the next attempt may happen. Pushing it out by `retryDelaySeconds` is
- * what stops the queue from calling the same person twice in a row: every other
- * first-attempt lead gets dialed before this one comes back.
+ * When the next attempt may happen, given a waiting period.
+ *
+ * Nothing in the app passes one any more. A lead is worked to exhaustion —
+ * `planNextAction` keeps it on screen while either number has an attempt left
+ * — so the next attempt is always due immediately, and a delay had no case
+ * left where it could apply. Kept because the rule is sound and pinned by
+ * tests: putting a waiting period back is a matter of passing one in.
  */
 export function scheduleRetry(
   retryDelaySeconds: number,

@@ -461,14 +461,13 @@ export function recordDisposition(
   const lead = db.select().from(leads).where(eq(leads.id, attempt.leadId)).get();
   if (!lead) return null;
 
-  const { maxAttempts, retryDelay } = getSettings();
+  const { maxAttempts } = getSettings();
   const now = Math.floor(Date.now() / 1000);
 
   const resolution = resolveAfterAttempt({
     outcome: input.outcome,
     attemptCount: lead.attemptCount,
     maxAttempts,
-    retryDelaySeconds: retryDelay,
     nowSeconds: now,
   });
 
@@ -524,9 +523,17 @@ export function recordDisposition(
     status: resolution.status,
     lastOutcome: input.outcome,
     lastCallAt: now,
-    // Staying on this lead means dialing it again now, so the retry delay —
-    // which exists to space out a *later* pass — must not hold it back.
-    nextAttemptAt: next.kind === "retry" ? now : resolution.nextAttemptAt,
+    /**
+     * A lead is worked to exhaustion, so the next attempt on it is due now.
+     *
+     * There is no waiting period to apply here. `resolution.nextAttemptAt` is
+     * null in the other branch by construction — it only carries a time when
+     * attempts remain, and attempts remaining is exactly what makes this a
+     * retry — so this is the whole of the rule rather than a shortcut past
+     * one. The column still holds future times written by older builds, which
+     * the queue keeps honouring.
+     */
+    nextAttemptAt: next.kind === "retry" ? now : null,
     updatedAt: now,
   };
 

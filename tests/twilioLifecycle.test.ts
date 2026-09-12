@@ -212,6 +212,42 @@ describe("a call that connects and then drops", () => {
   });
 });
 
+describe("the ringback over a live call", () => {
+  /**
+   * Read through the specifier, not the stub's path: `loadProvider` resets the
+   * module registry, so the instance the provider is playing through is only
+   * reachable by importing it the same way it did.
+   */
+  type AudioSpies = {
+    audioPlayers: { options?: { keepAudioSessionActive?: boolean }; events: string[] }[];
+  };
+
+  const spies = async () => ((await import("expo-audio")) as unknown as AudioSpies);
+
+  it("plays while the far end rings", async () => {
+    await placeAndEmit(EVENTS.Ringing);
+
+    const { audioPlayers } = await spies();
+    expect(audioPlayers[0]?.events).toContain("play");
+  });
+
+  it("stops the moment the far end picks up, without taking the call's audio", async () => {
+    const { twilioProvider } = await loadProvider();
+    const pending = twilioProvider.placeCall({ phone: "+14075550142", onStatus: () => {} });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    currentCall.emit(EVENTS.Ringing);
+    await pending;
+    currentCall.emit(EVENTS.Connected);
+
+    const { audioPlayers } = await spies();
+    // Pickup is where this used to go wrong: the pause landed on a session the
+    // call was still using, so the greeting cut out a second or two in.
+    expect(audioPlayers[0]?.events).toEqual(["seekTo", "play", "pause"]);
+    expect(audioPlayers[0]?.options?.keepAudioSessionActive).toBe(true);
+  });
+});
+
 describe("an event raised before the listeners existed", () => {
   it("is recovered from the call's own state", async () => {
     // The real failure this covers: connect() resolves, Twilio raises Ringing

@@ -64,6 +64,22 @@ export const temperatureColor: Record<string, string> = {
   unclassified: colors.textFaint,
 };
 
+/**
+ * Priority tier colours, keyed by tier.
+ *
+ * Deliberately quieter than the status pills: priority is a hint about where
+ * to spend the next ten minutes, not a fact about the lead, and it must not
+ * out-shout the call state on the same row.
+ */
+export const priorityColor: Record<string, { fg: string; bg: string }> = {
+  highest: { fg: colors.success, bg: colors.successSoft },
+  high: { fg: colors.info, bg: colors.infoSoft },
+  neutral: { fg: colors.textMuted, bg: colors.surfaceMuted },
+  lower: { fg: colors.warning, bg: colors.warningSoft },
+  lowest: { fg: colors.textFaint, bg: colors.surfaceMuted },
+  excluded: { fg: colors.danger, bg: colors.dangerSoft },
+};
+
 /** Status pill colours, keyed by lead status. */
 export const statusColor: Record<string, { fg: string; bg: string }> = {
   new: { fg: colors.textMuted, bg: colors.surfaceMuted },

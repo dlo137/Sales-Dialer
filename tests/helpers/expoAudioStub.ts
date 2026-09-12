@@ -28,15 +28,106 @@ export async function requestRecordingPermissionsAsync(): Promise<Permission> {
   return current;
 }
 
-/** Playback stand-in: the ringback module is imported by the call provider. */
-export function createAudioPlayer() {
-  return {
+/**
+ * Playback stand-in for the ringback.
+ *
+ * The ringback shares one audio session with the live call, so what is
+ * recorded here is what the app asks of that session: the mode it configures,
+ * and the options the player is built with. Getting either wrong takes the
+ * call's audio out, which is the one thing no device can be relied on to
+ * reveal in a test.
+ */
+type AudioModeCall = {
+  allowsRecording?: boolean;
+  shouldRouteThroughEarpiece?: boolean;
+  playsInSilentMode?: boolean;
+  interruptionMode?: string;
+};
+
+type FakePlayer = {
+  loop: boolean;
+  options: { keepAudioSessionActive?: boolean } | undefined;
+  events: string[];
+  play(): void;
+  pause(): void;
+  seekTo(): Promise<void>;
+  remove(): void;
+};
+
+export const audioModeCalls: AudioModeCall[] = [];
+export const audioPlayers: FakePlayer[] = [];
+
+export function createAudioPlayer(
+  _source?: unknown,
+  options?: { keepAudioSessionActive?: boolean },
+): FakePlayer {
+  const player: FakePlayer = {
     loop: false,
-    play() {},
-    pause() {},
-    async seekTo() {},
-    remove() {},
+    options,
+    events: [],
+    play() {
+      player.events.push("play");
+    },
+    pause() {
+      player.events.push("pause");
+    },
+    async seekTo() {
+      player.events.push("seekTo");
+    },
+    remove() {
+      player.events.push("remove");
+    },
   };
+  audioPlayers.push(player);
+  return player;
 }
 
-export async function setAudioModeAsync(): Promise<void> {}
+export async function setAudioModeAsync(mode: AudioModeCall): Promise<void> {
+  audioModeCalls.push(mode);
+}
+
+/**
+ * Playlist stand-in for the rap ringback.
+ *
+ * The sources and the loop mode are what make it a playlist rather than four
+ * separate sounds, so both are recorded: `loop: "all"` is the difference
+ * between running one track into the next forever and stopping after the
+ * fourth.
+ */
+type FakePlaylist = {
+  sources: unknown[];
+  loop: string | undefined;
+  events: string[];
+  play(): void;
+  pause(): void;
+  skipTo(index: number): void;
+  seekTo(): Promise<void>;
+  destroy(): void;
+};
+
+export const audioPlaylists: FakePlaylist[] = [];
+
+export function createAudioPlaylist(options?: { sources?: unknown[]; loop?: string }) {
+  const playlist: FakePlaylist = {
+    sources: options?.sources ?? [],
+    loop: options?.loop,
+    events: [],
+    play() {
+      playlist.events.push("play");
+    },
+    pause() {
+      playlist.events.push("pause");
+    },
+    skipTo(index: number) {
+      playlist.events.push(`skipTo:${index}`);
+    },
+    async seekTo() {
+      playlist.events.push("seekTo");
+    },
+    destroy() {
+      playlist.events.push("destroy");
+    },
+  };
+  audioPlaylists.push(playlist);
+  return playlist;
+}

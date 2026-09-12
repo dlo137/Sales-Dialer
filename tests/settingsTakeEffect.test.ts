@@ -1,0 +1,285 @@
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
+import { getDb } from "@/db";
+import { callAttempts, dialingSessions, leadLists, leads } from "@/db/schema";
+import {
+  countReadyNow,
+  getNextEligibleLead,
+  nextRetryAvailableAt,
+  rankedQueue,
+} from "@/lib/dialing/engine";
+import { parsePhone } from "@/lib/phone";
+import { recordDisposition, startCall } from "@/services/calls";
+import { startOrResumeSession } from "@/services/sessions";
+import {
+  DEFAULT_SETTINGS,
+  delayForMode,
+  getSettings,
+  initSettings,
+  updateSettings,
+} from "@/services/settings";
+
+/**
+ * Every setting, checked against the behaviour it claims to change.
+ *
+ * A setting that saves but changes nothing is worse than no setting: the
+ * screen says the app is doing one thing while it does another. These tests
+ * move each one off its default and look for the difference where the user
+ * would look for it.
+ */
+
+const NOW = () => Math.floor(Date.now() / 1000);
+let listId: number;
+let tail = 0;
+
+function seed(fields: Record<string, unknown> = {}) {
+  const now = NOW();
+  tail += 1;
+  return getDb()
+    .insert(leads)
+    .values({
+      listId,
+      fullName: `Lead ${tail}`,
+      phonePrimary: `+1407555${String(2000 + tail)}`,
+      phonePrimaryRaw: `407555${String(2000 + tail)}`,
+      status: "new",
+      attemptCount: 0,
+      createdAt: now,
+      updatedAt: now,
+      ...fields,
+    })
+    .returning()
+    .get();
+}
+
+/** The lead as it stands now, after a disposition has been written. */
+function reread(id: number) {
+  const row = getDb().select().from(leads).where(eq(leads.id, id)).get();
+  if (!row) throw new Error(`lead ${id} vanished`);
+  return row;
+}
+
+beforeEach(() => {
+  const db = getDb();
+  db.delete(callAttempts).run();
+  db.delete(dialingSessions).run();
+  db.delete(leads).run();
+  db.delete(leadLists).run();
+  updateSettings(DEFAULT_SETTINGS);
+  tail = 0;
+
+  const now = NOW();
+  listId = db
+    .insert(leadLists)
+    .values({ name: "Settings", createdAt: now, updatedAt: now })
+    .returning()
+    .get().id;
+});
+
+describe("maximum attempts", () => {
+  it("decides when a lead leaves the queue", () => {
+    seed({ attemptCount: 2, status: "attempted", lastOutcome: "no_answer" });
+
+    // Spent at the default of two.
+    expect(countReadyNow(listId)).toBe(0);
+
+    updateSettings({ maxAttempts: 3 });
+    expect(countReadyNow(listId)).toBe(1);
+
+    updateSettings({ maxAttempts: 2 });
+    expect(countReadyNow(listId)).toBe(0);
+  });
+
+  it("decides when a no-answer stops coming back round", async () => {
+    updateSettings({ maxAttempts: 3 });
+    const lead = seed();
+    const sessionId = startOrResumeSession(listId).id;
+
+    const started = await startCall({ leadId: lead.id, sessionId });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    recordDisposition({ attemptId: started.attempt.id, outcome: "no_answer" });
+
+    // Two more attempts left under the raised limit, so the lead is held for a
+    // retry rather than parked at max_attempts.
+    const after = reread(lead.id);
+    expect(after.status).toBe("attempted");
+    expect(after.nextAttemptAt).not.toBeNull();
+  });
+});
+
+describe("the gap before a lead is dialed again", () => {
+  /**
+   * There is no waiting period, by decision.
+   *
+   * A lead is worked to exhaustion — kept on screen while either of its
+   * numbers has an attempt left — so the next attempt is due immediately, and
+   * the between-call countdowns below are what actually space the calls out.
+   * The "Retry delay" setting used to claim otherwise while changing nothing,
+   * and has been removed rather than left to mislead.
+   */
+  it("puts a lead with attempts left straight back in the queue", async () => {
+    const lead = seed();
+    const sessionId = startOrResumeSession(listId).id;
+
+    const started = await startCall({ leadId: lead.id, sessionId });
+    if (!started.ok) throw new Error("call did not start");
+    const before = NOW();
+    recordDisposition({ attemptId: started.attempt.id, outcome: "no_answer" });
+
+    const after = reread(lead.id);
+    expect(after.nextAttemptAt).toBeGreaterThanOrEqual(before);
+    expect(after.nextAttemptAt).toBeLessThanOrEqual(before + 2);
+    expect(countReadyNow(listId)).toBe(1);
+  });
+
+  it("leaves nothing waiting once a lead is spent", async () => {
+    const lead = seed();
+    const sessionId = startOrResumeSession(listId).id;
+
+    // Both attempts for real: the budget is counted from the attempt rows, not
+    // from the counter on the lead.
+    for (let i = 0; i < 2; i += 1) {
+      const started = await startCall({ leadId: lead.id, sessionId });
+      if (!started.ok) throw new Error(`call ${i + 1} did not start`);
+      recordDisposition({ attemptId: started.attempt.id, outcome: "no_answer" });
+    }
+
+    const after = reread(lead.id);
+    expect(after.nextAttemptAt).toBeNull();
+    expect(after.status).toBe("max_attempts");
+    expect(countReadyNow(listId)).toBe(0);
+  });
+
+  it("still honours a future retry time written by an older build", () => {
+    // The column outlives the setting, and the queue keeps respecting it.
+    seed({ nextAttemptAt: NOW() + 3600 });
+
+    expect(countReadyNow(listId)).toBe(0);
+    expect(nextRetryAvailableAt(listId)).toBeGreaterThan(NOW());
+  });
+});
+
+describe("the between-call countdowns", () => {
+  it("hands the dialer the delay belonging to the mode it is in", () => {
+    const config = { ...DEFAULT_SETTINGS, betweenCallDelay: 7, fastModeDelay: 2 };
+
+    expect(delayForMode(config, "continuous")).toBe(7);
+    expect(delayForMode(config, "fast")).toBe(2);
+  });
+
+  it("follows the settings rather than a fixed number", () => {
+    const config = { ...DEFAULT_SETTINGS, betweenCallDelay: 30, fastModeDelay: 0 };
+
+    expect(delayForMode(config, "continuous")).toBe(30);
+    // Zero is a real answer — dial the next lead immediately.
+    expect(delayForMode(config, "fast")).toBe(0);
+  });
+});
+
+describe("dialing mode", () => {
+  it("starts a new session in the mode that is set", () => {
+    updateSettings({ dialingMode: "fast" });
+    expect(startOrResumeSession(listId).dialingMode).toBe("fast");
+  });
+
+  it("reaches a session that was already open", () => {
+    const first = startOrResumeSession(listId);
+    expect(first.dialingMode).toBe("manual");
+
+    updateSettings({ dialingMode: "continuous" });
+    const resumed = startOrResumeSession(listId);
+
+    // The same session, now in the mode the user just chose. A session outlives
+    // the screen and nothing in the dialer changes its mode, so a setting that
+    // could not reach a resumed session would never apply at all.
+    expect(resumed.id).toBe(first.id);
+    expect(resumed.dialingMode).toBe("continuous");
+  });
+
+  it("still lets a caller ask for a specific mode", () => {
+    updateSettings({ dialingMode: "fast" });
+    expect(startOrResumeSession(listId, "manual").dialingMode).toBe("manual");
+  });
+});
+
+describe("shuffle mode", () => {
+  /** Ten equally-ranked leads, so only the tie-break decides the order. */
+  function seedTen() {
+    for (let i = 0; i < 10; i += 1) seed();
+    return rankedQueue({ listId }).map((entry) => entry.lead.id);
+  }
+
+  it("keeps a settled order when it is off", () => {
+    seedTen();
+
+    const runs = Array.from({ length: 5 }, () =>
+      rankedQueue({ listId }).map((entry) => entry.lead.id),
+    );
+
+    // Same answer every time, so the dialer and the preview agree.
+    expect(new Set(runs.map((run) => run.join(","))).size).toBe(1);
+  });
+
+  it("varies the order of equally-ranked leads when it is on", () => {
+    seedTen();
+    updateSettings({ shuffleEnabled: true });
+
+    const orders = new Set(
+      Array.from({ length: 20 }, () =>
+        rankedQueue({ listId })
+          .map((entry) => entry.lead.id)
+          .join(","),
+      ),
+    );
+
+    // Twenty draws from ten leads landing on one order would take a miracle.
+    expect(orders.size).toBeGreaterThan(1);
+  });
+
+  it("never lets the shuffle reorder the ranking itself", () => {
+    seed({ notes: "VM FULL" });
+    const busy = seed({ notes: "BUSY" });
+    seed({ notes: "vm left" });
+    updateSettings({ shuffleEnabled: true });
+
+    for (let i = 0; i < 10; i += 1) {
+      // Shuffle breaks ties; it does not outrank the evidence.
+      expect(getNextEligibleLead({ listId })?.id).toBe(busy.id);
+    }
+  });
+});
+
+describe("phone region", () => {
+  it("decides how a local number is read", () => {
+    updateSettings({ phoneRegion: "GB" });
+    initSettings();
+
+    // A UK mobile written without a country code.
+    const uk = seedNumber("07400 123456");
+    expect(uk).toBe("+447400123456");
+
+    updateSettings({ phoneRegion: "US" });
+    initSettings();
+    expect(seedNumber("(407) 555-0134")).toBe("+14075550134");
+  });
+
+  it("survives a restart, so imports read the same way next time", () => {
+    updateSettings({ phoneRegion: "GB" });
+
+    // What the app does on launch.
+    expect(initSettings().phoneRegion).toBe("GB");
+    expect(getSettings().phoneRegion).toBe("GB");
+  });
+});
+
+/**
+ * Normalize through the same path an import takes.
+ *
+ * `parsePhone` reads the region `initSettings` set, so a plain import is
+ * enough — the region is module state, not a parameter.
+ */
+function seedNumber(raw: string): string | null {
+  return parsePhone(raw).e164;
+}

@@ -10,6 +10,9 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
+    // Assets are `require`d the way Metro resolves them, which Node cannot do
+    // on its own — without this the ringback's own asset require throws.
+    setupFiles: ["tests/helpers/assetRegistry.ts"],
   },
   resolve: {
     alias: [

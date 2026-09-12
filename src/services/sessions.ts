@@ -83,7 +83,15 @@ export function skipLead(sessionId: number, leadId: number): void {
   if (!skipped.includes(leadId)) writeSkipped(sessionId, [...skipped, leadId]);
 }
 
-/** Resume the list's open session, or start a new one. Never duplicates. */
+/**
+ * Resume the list's open session, or start a new one. Never duplicates.
+ *
+ * The dialing mode comes from settings every time dialing starts, a resumed
+ * session included. A session outlives the screen and nothing in the dialer
+ * changes its mode, so a session left open from yesterday would otherwise
+ * ignore the setting for good — switching to Fast mode and pressing Dial went
+ * on dialing manually, with nothing to say why.
+ */
 export function startOrResumeSession(
   listId: number,
   dialingMode?: string,
@@ -94,10 +102,14 @@ export function startOrResumeSession(
   const existing = activeSession(listId);
   // undefined leaves an existing session's filter alone; null clears it.
   const cityFilter = cities === undefined ? undefined : cities?.length ? JSON.stringify(cities) : null;
+  const mode = dialingMode ?? getSettings().dialingMode;
 
   if (existing) {
-    const updates: Record<string, unknown> = { status: "active", updatedAt: now };
-    if (dialingMode) updates.dialingMode = dialingMode;
+    const updates: Record<string, unknown> = {
+      status: "active",
+      dialingMode: mode,
+      updatedAt: now,
+    };
     if (cityFilter !== undefined) updates.cityFilter = cityFilter;
     return (
       db
@@ -109,7 +121,6 @@ export function startOrResumeSession(
     );
   }
 
-  const mode = dialingMode ?? getSettings().dialingMode;
   return db
     .insert(dialingSessions)
     .values({
@@ -198,6 +209,37 @@ export function moveToNextLead(sessionId: number, advance = true): LeadRow | nul
   }
 
   setCurrentLead(sessionId, next?.id ?? null);
+  return next ? decorate(next) : null;
+}
+
+/**
+ * Where the dialer's forward arrow would land, without moving anything.
+ *
+ * Stepping through leads is browsing, not progress: no skip is recorded and no
+ * attempt is counted. The leads already seen are handed over as the hold-back
+ * set, so the arrow walks down the queue rather than offering the lead just
+ * stepped off — and the session's own skips stay held back too, because
+ * forward follows the same queue the session is working.
+ *
+ * Deliberately does not wrap round to the top: nothing new ahead means the
+ * arrow greys out, which is what null reports. `excludeLeadId` is not used,
+ * since that falls back to the excluded lead when it is the only one left.
+ */
+export function nextUnvisitedLead(sessionId: number, visited: number[] = []): LeadRow | null {
+  const session = getSession(sessionId);
+  if (!session) return null;
+
+  const current = session.currentLeadId;
+  const hold = [
+    ...new Set([...sessionSkipped(session), ...visited, ...(current ? [current] : [])]),
+  ];
+
+  const next = getNextEligibleLead({
+    listId: session.listId,
+    cities: sessionCities(session),
+    skipLeadIds: hold,
+  });
+
   return next ? decorate(next) : null;
 }
 

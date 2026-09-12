@@ -23,6 +23,7 @@ import {
   EmptyState,
   Input,
   Label,
+  PriorityBadge,
   Stat,
   StatusBadge,
   Title,
@@ -56,12 +57,13 @@ import { addNote, getLeadHistory, getLeadNotes, updateLead } from "@/services/le
 import { getList } from "@/services/lists";
 import {
   moveToNextLead,
+  nextUnvisitedLead,
   sessionSnapshot,
+  setCurrentLead,
   skipLead,
-  setSessionMode,
   setSessionStatus,
 } from "@/services/sessions";
-import { getSettings } from "@/services/settings";
+import { delayForMode, getSettings } from "@/services/settings";
 import { colors, radius, spacing, temperatureColor, type } from "@/theme";
 
 /**
@@ -109,6 +111,19 @@ export default function DialerScreen() {
   /** Which number the next attempt on this lead uses, and why. */
   const [nextLine, setNextLine] = useState<"primary" | "secondary">("primary");
   const [nextReason, setNextReason] = useState<string | null>(null);
+  /**
+   * The leads this screen has shown, in order, and where the arrows are
+   * pointing in that trail.
+   *
+   * This is navigation, not progress: which lead the session is on lives in
+   * SQLite, so a reload still resumes correctly — it just starts a new trail,
+   * because "leads I looked at a moment ago" stops being meaningful once the
+   * screen has gone.
+   */
+  const [trail, setTrail] = useState<{ leadIds: number[]; index: number }>({
+    leadIds: [],
+    index: -1,
+  });
   /** Outcome the dialer recorded on the user's behalf, shown so it is not a surprise. */
   const [autoOutcome, setAutoOutcome] = useState<string | null>(null);
   const dialingRef = useRef(false);
@@ -271,10 +286,10 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
 
     // Continuous and fast modes queue the next call; manual waits for a tap.
     if (mode !== "manual" && !paused) {
-      const delay = mode === "fast" ? settings.fastModeDelay : settings.betweenCallDelay;
+      const delay = delayForMode(settings, mode);
       setCountdown(delay > 0 ? delay : 0);
     }
-  }, [sessionId, refresh, mode, paused, settings.fastModeDelay, settings.betweenCallDelay]);
+  }, [sessionId, refresh, mode, paused, settings]);
 
   /**
    * Keep the same lead on screen for its next number or next attempt.
@@ -294,11 +309,11 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
       refresh();
 
       if (mode !== "manual" && !paused) {
-        const delay = mode === "fast" ? settings.fastModeDelay : settings.betweenCallDelay;
+        const delay = delayForMode(settings, mode);
         setCountdown(delay > 0 ? delay : 0);
       }
     },
-    [refresh, mode, paused, settings.fastModeDelay, settings.betweenCallDelay],
+    [refresh, mode, paused, settings],
   );
 
   const disposition = useCallback(
@@ -398,6 +413,73 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     return () => clearTimeout(timer);
   }, [countdown, placeCall, nextLine]);
 
+  /* ----------------------------------------------------------- steering -- */
+
+  // Every lead the screen shows joins the trail, which is what gives the back
+  // arrow somewhere to go. A lead already on the trail moves the cursor instead
+  // of extending it, so stepping back and forward walks the same path.
+  useEffect(() => {
+    const id = lead?.id;
+    if (id === undefined) return;
+
+    setTrail((prev) => {
+      if (prev.leadIds[prev.index] === id) return prev;
+
+      const seen = prev.leadIds.indexOf(id);
+      if (seen !== -1) return { leadIds: prev.leadIds, index: seen };
+
+      // Landing on a new lead from the middle of the trail makes this the end:
+      // whatever was ahead was reached from a lead that is no longer current.
+      const leadIds = [...prev.leadIds.slice(0, prev.index + 1), id];
+      return { leadIds, index: leadIds.length - 1 };
+    });
+  }, [lead?.id]);
+
+  /**
+   * Put a lead on screen without touching progress — no attempt, no skip.
+   *
+   * Everything held per-lead is cleared, the pending countdown included: an
+   * automatic mode must not fire at whoever the user happened to step on to.
+   */
+  const showLead = useCallback(
+    (leadId: number) => {
+      setCurrentLead(sessionId, leadId);
+      setLiveAttempt(null);
+      setElapsed(0);
+      setNote("");
+      setCallPhase("idle");
+      setNextLine("primary");
+      setNextReason(null);
+      setAutoOutcome(null);
+      setLastCallError(null);
+      setCountdown(null);
+      haptic(Haptics.ImpactFeedbackStyle.Light);
+      refresh();
+    },
+    [sessionId, refresh, haptic],
+  );
+
+  /**
+   * A call in flight owns the screen. Its attempt is closed by the disposition
+   * bar and nothing else, so stepping away would leave it open and uncounted.
+   */
+  const canSteer = !liveAttempt && callPhase === "idle";
+  const previousLeadId = trail.index > 0 ? trail.leadIds[trail.index - 1] : null;
+  const steppedBack = trail.index >= 0 && trail.index < trail.leadIds.length - 1;
+
+  /**
+   * Forward walks the trail first, then the queue.
+   *
+   * Keyed on `session`, which is a fresh row on every refresh, so the queue
+   * side is re-read as the session moves — a greyed-out arrow always means
+   * there is genuinely nothing ahead.
+   */
+  const nextLeadId = useMemo(() => {
+    if (steppedBack) return trail.leadIds[trail.index + 1];
+    if (!session || !canSteer) return null;
+    return nextUnvisitedLead(session.id, trail.leadIds)?.id ?? null;
+  }, [session, trail, steppedBack, canSteer]);
+
   /* ------------------------------------------------------------ actions -- */
 
   function skip() {
@@ -482,16 +564,41 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     <View style={[s.screen, { paddingTop: insets.top }]}>
       {/* Top bar */}
       <View style={s.topBar}>
-        <Pressable onPress={() => router.back()} hitSlop={12} style={s.iconButton}>
-          <Ionicons name="chevron-down" size={22} color={colors.textMuted} />
+        {/* Step back through the leads already seen, and forward again. Both are
+          * shut off while a call is in flight, since that attempt has to be
+          * dispositioned before the screen may move. */}
+        <Pressable
+          onPress={() => previousLeadId !== null && showLead(previousLeadId)}
+          disabled={!canSteer || previousLeadId === null}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Previous lead"
+          style={s.iconButton}
+        >
+          <Ionicons
+            name="arrow-back"
+            size={22}
+            color={canSteer && previousLeadId !== null ? colors.text : colors.textFaint}
+          />
         </Pressable>
 
-        <View style={{ flex: 1 }}>
+        <Pressable
+          onPress={() => router.back()}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Close the dialer"
+          style={s.iconButton}
+        >
+          <Ionicons name="chevron-down" size={20} color={colors.textMuted} />
+        </Pressable>
+
+        <View style={{ flex: 1, marginHorizontal: spacing.xs }}>
           <Body style={{ fontSize: 15, fontWeight: "700" }} numberOfLines={1}>
             {list?.name ?? "Dialing"}
           </Body>
-          <Body faint style={{ fontSize: 11 }}>
+          <Body faint style={{ fontSize: 11 }} numberOfLines={1}>
             Session #{session.id} · {paused ? "Paused" : titleCase(mode)}
+            {steppedBack ? " · stepped back" : ""}
           </Body>
         </View>
 
@@ -502,13 +609,36 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
             refresh();
           }}
           hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel={paused ? "Resume session" : "Pause session"}
           style={s.iconButton}
         >
           <Ionicons name={paused ? "play" : "pause"} size={20} color={paused ? colors.primary : colors.textMuted} />
         </Pressable>
 
-        <Pressable onPress={endSession} hitSlop={12} style={s.iconButton}>
+        <Pressable
+          onPress={endSession}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="End session"
+          style={s.iconButton}
+        >
           <Ionicons name="stop-circle-outline" size={20} color={colors.danger} />
+        </Pressable>
+
+        <Pressable
+          onPress={() => nextLeadId !== null && showLead(nextLeadId)}
+          disabled={!canSteer || nextLeadId === null}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Next lead"
+          style={s.iconButton}
+        >
+          <Ionicons
+            name="arrow-forward"
+            size={22}
+            color={canSteer && nextLeadId !== null ? colors.text : colors.textFaint}
+          />
         </Pressable>
       </View>
 
@@ -645,11 +775,26 @@ Twilio-named modules: ${
 
             <View style={s.metaRow}>
               <StatusBadge status={lead.status} isDnc={lead.isDnc} />
+              <PriorityBadge priority={lead.priority} />
               <AttemptBadge count={lead.attemptCount} max={settings.maxAttempts} />
               <Body faint style={{ fontSize: 12 }}>
                 Attempt {attemptNumber} of {settings.maxAttempts}
               </Body>
             </View>
+
+            {/* Why the queue picked this one out of everyone left, and what
+              * this lead's outcome currently stands at. Kept to two lines: the
+              * full working is on the lead's own screen, and the CALL button
+              * belongs where the thumb already expects it. */}
+            <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
+              {lead.priority.currentOutcome.label}
+              {lead.priority.currentOutcome.source === "comment"
+                ? " from the team notes"
+                : lead.priority.currentOutcome.source === "call"
+                  ? " from our call"
+                  : ""}
+            </Body>
+            <Body faint style={{ fontSize: 12 }}>{lead.priority.reason}</Body>
 
             {/* Temperature — set mid-conversation, so one tap */}
             <View style={s.tempRow}>
@@ -687,6 +832,7 @@ Twilio-named modules: ${
             {/* Directly above the button: whether a colleague has already
               * tried this lead is worth knowing in the second before dialing. */}
             <CoworkerNotes stored={lead.coworkerNotes} />
+
 
             {liveAttempt || callPhase !== "idle" ? (
               <CallProgress
@@ -892,6 +1038,7 @@ Twilio-named modules: ${
                           {q.phoneDisplay}
                         </Body>
                       </View>
+                      <PriorityBadge priority={q.priority} />
                       <AttemptBadge count={q.attemptCount} max={settings.maxAttempts} />
                     </View>
                   ))}
@@ -919,8 +1066,8 @@ const s = StyleSheet.create({
   topBar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
     paddingVertical: spacing.sm,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
