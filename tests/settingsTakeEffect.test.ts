@@ -1,5 +1,7 @@
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Linking, NativeModules } from "react-native";
+import { pretendExpoGo, pretendNativeBuild } from "./helpers/expoConstantsStub";
 import { getDb } from "@/db";
 import { callAttempts, dialingSessions, leadLists, leads } from "@/db/schema";
 import {
@@ -283,3 +285,66 @@ describe("phone region", () => {
 function seedNumber(raw: string): string | null {
   return parsePhone(raw).e164;
 }
+
+describe("placing calls with the phone's own dialer", () => {
+  /**
+   * The setting is the only reason the hand-off happens here.
+   *
+   * This pretends to be a native build with the Twilio module linked, so a
+   * setting that failed to take effect would route to Twilio and the call
+   * would fail on its preflight rather than quietly pass.
+   */
+  beforeEach(() => {
+    pretendNativeBuild();
+    NativeModules.TwilioVoiceReactNative = { connect: () => undefined };
+  });
+
+  afterEach(() => {
+    delete NativeModules.TwilioVoiceReactNative;
+    pretendExpoGo();
+    vi.restoreAllMocks();
+  });
+
+  it("opens the number in the phone dialer and still counts the attempt", async () => {
+    const opened = vi.spyOn(Linking, "openURL");
+    const lead = seed();
+    const sessionId = startOrResumeSession(listId).id;
+    updateSettings({ dialWith: "phone" });
+
+    const started = await startCall({ leadId: lead.id, sessionId });
+
+    expect(started.ok).toBe(true);
+    expect(opened).toHaveBeenCalledWith(`tel:${lead.phonePrimary}`);
+
+    // Working a list has to keep counting, or the queue would offer the same
+    // lead forever — the app cannot see the call, but it knows it made it.
+    expect(reread(lead.id).attemptCount).toBe(1);
+    expect(getDb().select().from(callAttempts).all()).toHaveLength(1);
+  });
+
+  it("records the outcome by hand afterwards, and moves the lead on", async () => {
+    const lead = seed();
+    const sessionId = startOrResumeSession(listId).id;
+    updateSettings({ dialWith: "phone" });
+
+    const started = await startCall({ leadId: lead.id, sessionId });
+    if (!started.ok) throw new Error("hand-off did not start");
+    recordDisposition({ attemptId: started.attempt.id, outcome: "not_interested" });
+
+    // The same disposition path as an in-app call: nothing about recording an
+    // outcome depends on having watched the call.
+    expect(reread(lead.id).status).toBe("not_interested");
+    expect(countReadyNow(listId)).toBe(0);
+  });
+
+  it("goes back inside the app when the setting is switched back", async () => {
+    const lead = seed();
+    const sessionId = startOrResumeSession(listId).id;
+    updateSettings({ dialWith: "app" });
+
+    // Twilio is linked but unconfigured here, so an in-app attempt is refused
+    // — which is the proof that the call is no longer being handed off.
+    const started = await startCall({ leadId: lead.id, sessionId });
+    expect(started.ok).toBe(false);
+  });
+});

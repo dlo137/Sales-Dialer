@@ -9,7 +9,9 @@ import { describe, expect, it } from "vitest";
  * `Linking.openURL('tel:…')`. On a build with Twilio that meant the call left
  * the app anyway, counted no attempt, and left nothing in the history — while
  * the dialer beside it went through the provider. `tel:` belongs to the device
- * provider alone, which only a build without Twilio ever selects.
+ * provider alone — which the user may now pick deliberately in settings,
+ * making it all the more important that screens go through the provider
+ * instead of dialing the OS behind its back.
  *
  * Enforced by reading the source, because the thing being prevented is a line
  * of code being written, not a behaviour at runtime.

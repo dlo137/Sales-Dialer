@@ -10,6 +10,16 @@ import { setDefaultPhoneRegion } from "@/lib/phone";
  * of the app never touches raw strings.
  */
 
+/**
+ * Where a call is placed.
+ *
+ * "app" keeps the call inside the app over Twilio, which is what records
+ * ringing, answering and hang-ups. "phone" hands the number to the phone's own
+ * dialer instead: the call leaves the app, so nothing about it can be
+ * observed, and the outcome is recorded by hand on return.
+ */
+export type DialWith = "app" | "phone";
+
 /** The ringback the dialer plays: the plain tone, or the rap playlist. */
 export type RingbackSound = "ring" | "rap";
 
@@ -29,6 +39,8 @@ export type AppSettings = {
   callDiagnostics: boolean;
   /** What the caller hears while waiting for someone to pick up. */
   ringbackSound: RingbackSound;
+  /** Whether calls run inside the app or go out through the phone's dialer. */
+  dialWith: DialWith;
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -41,12 +53,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hapticsEnabled: true,
   callDiagnostics: false,
   ringbackSound: "ring",
+  dialWith: "app",
 };
 
 const KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[];
 
 const BOOLEAN_KEYS: (keyof AppSettings)[] = ["shuffleEnabled", "hapticsEnabled", "callDiagnostics"];
-const STRING_KEYS: (keyof AppSettings)[] = ["dialingMode", "phoneRegion", "ringbackSound"];
+const STRING_KEYS: (keyof AppSettings)[] = [
+  "dialingMode",
+  "phoneRegion",
+  "ringbackSound",
+  "dialWith",
+];
 
 function toStorage(value: unknown): string {
   return typeof value === "boolean" ? (value ? "1" : "0") : String(value);
@@ -69,6 +87,7 @@ function sanitize(input: Record<string, unknown>): AppSettings {
   const mode = String(input.dialingMode);
   const region = String(input.phoneRegion ?? "US").toUpperCase();
   const sound = String(input.ringbackSound);
+  const dialWith = String(input.dialWith);
 
   return {
     maxAttempts: clamp(input.maxAttempts, 1, 5, DEFAULT_SETTINGS.maxAttempts),
@@ -83,6 +102,7 @@ function sanitize(input: Record<string, unknown>): AppSettings {
     hapticsEnabled: Boolean(input.hapticsEnabled),
     callDiagnostics: Boolean(input.callDiagnostics),
     ringbackSound: sound === "rap" ? "rap" : DEFAULT_SETTINGS.ringbackSound,
+    dialWith: dialWith === "phone" ? "phone" : DEFAULT_SETTINGS.dialWith,
   };
 }
 

@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Linking, NativeModules } from "react-native";
-import { getCallProvider, isExpoGo, isTwilioNativeAvailable } from "@/lib/calling";
+import {
+  describeCallProvider,
+  getCallProvider,
+  isExpoGo,
+  isTwilioNativeAvailable,
+} from "@/lib/calling";
+import { DEFAULT_SETTINGS, updateSettings } from "@/services/settings";
 import { pretendExpoGo, pretendNativeBuild } from "./helpers/expoConstantsStub";
 import { microphone } from "./helpers/microphone";
 // Imported statically: a dynamic import inside a file that calls vi.mock gets
@@ -37,6 +43,9 @@ function linkTwilioModule() {
 
 beforeEach(() => {
   pretendNativeBuild();
+  // Provider selection now reads a setting, so each test starts from the
+  // default rather than from whatever the last one chose.
+  updateSettings(DEFAULT_SETTINGS);
 });
 
 afterEach(() => {
@@ -44,6 +53,45 @@ afterEach(() => {
   // Back to the suite-wide default so other files see Expo Go.
   pretendExpoGo();
   vi.restoreAllMocks();
+});
+
+describe("the user's own choice of how to call", () => {
+  it("hands calls to the phone dialer when that is what was asked for", () => {
+    linkTwilioModule();
+    updateSettings({ dialWith: "phone" });
+
+    // Honoured even though this build can carry the call itself: handing off
+    // is a trade-off someone may want, not a fault to be corrected.
+    expect(isTwilioNativeAvailable()).toBe(true);
+    expect(getCallProvider().name).toBe("device");
+  });
+
+  it("goes back to in-app calling when that is chosen again", () => {
+    linkTwilioModule();
+    updateSettings({ dialWith: "phone" });
+    updateSettings({ dialWith: "app" });
+
+    expect(getCallProvider().name).toBe("twilio");
+  });
+
+  it("reports the hand-off as a choice rather than a broken build", () => {
+    linkTwilioModule();
+    updateSettings({ dialWith: "phone" });
+
+    const described = describeCallProvider();
+    expect(described.inApp).toBe(false);
+    expect(described.reason).toMatch(/phone/i);
+    // Nothing about missing modules: the module is right there, and sending
+    // someone to check their build would waste their afternoon.
+    expect(described.reason).not.toMatch(/did not load|unavailable/i);
+  });
+
+  it("still refuses a native build with no Twilio when in-app calling is chosen", () => {
+    updateSettings({ dialWith: "app" });
+
+    // The silent fallback this app refuses to make is unchanged.
+    expect(getCallProvider().name).toBe("unavailable");
+  });
 });
 
 describe("choosing how a call is carried", () => {

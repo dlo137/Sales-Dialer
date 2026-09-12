@@ -85,12 +85,15 @@ export default function DialerScreen() {
       snapshot,
       settings: getSettings(),
       list: snapshot ? getList(snapshot.session.listId) : null,
+      // Read with the rest rather than memoized: which provider carries a call
+      // is now a setting, and it can change between one call and the next.
+      callProvider: describeCallProvider(),
       history: snapshot?.currentLead ? getLeadHistory(snapshot.currentLead.id) : [],
       notes: snapshot?.currentLead ? getLeadNotes(snapshot.currentLead.id) : [],
     };
   }, [sessionId]);
 
-  const { snapshot, settings, list, history, notes } = data;
+  const { snapshot, settings, list, history, notes, callProvider } = data;
 
   /** The attempt currently out at the system dialer, if any. */
   const [liveAttempt, setLiveAttempt] = useState<{ id: number; startedAt: number } | null>(null);
@@ -127,9 +130,6 @@ export default function DialerScreen() {
   /** Outcome the dialer recorded on the user's behalf, shown so it is not a surprise. */
   const [autoOutcome, setAutoOutcome] = useState<string | null>(null);
   const dialingRef = useRef(false);
-
-  // Which provider carries the call is fixed for the life of the binary.
-  const callProvider = useMemo(() => describeCallProvider(), []);
 
   const lead = snapshot?.currentLead ?? null;
   const session = snapshot?.session ?? null;
@@ -669,7 +669,19 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
           {/* Falling back to the phone app is deliberate, but silently doing
             * it looks identical to a broken build, so say so where the call
             * is placed. The module list is what tells the two apart. */}
-          {!callProvider.inApp ? (
+          {/* A hand-off the user chose is a note, not a warning: nothing is
+            * wrong, and the yellow was sending people to check their build. */}
+          {!callProvider.inApp && settings.dialWith === "phone" ? (
+            <View style={s.chosenRouteBanner}>
+              <Ionicons name="phone-portrait-outline" size={16} color={colors.textMuted} />
+              <Body faint style={{ flex: 1, fontSize: 12 }}>
+                Calls go out through the phone&apos;s dialer, so come back here to record each
+                outcome. Settings can put them back inside the app.
+              </Body>
+            </View>
+          ) : null}
+
+          {!callProvider.inApp && settings.dialWith !== "phone" ? (
             <Pressable
               onPress={() =>
                 Alert.alert(
@@ -1085,6 +1097,18 @@ const s = StyleSheet.create({
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.danger,
+    backgroundColor: colors.surfaceMuted,
+  },
+  chosenRouteBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
     backgroundColor: colors.surfaceMuted,
   },
   providerBanner: {

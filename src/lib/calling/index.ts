@@ -3,6 +3,7 @@ import { NativeModules, Platform } from "react-native";
 import { deviceProvider } from "./device";
 import { unavailableProvider } from "./unavailable";
 import { isTwilioNativeAvailable, twilioProvider } from "./twilio";
+import { getSettings } from "@/services/settings";
 import type { CallProvider } from "./types";
 
 export type {
@@ -28,15 +29,24 @@ export function isExpoGo(): boolean {
 /**
  * Which provider carries the call.
  *
- * Twilio whenever the native module is there. Expo Go, which can never load
- * it, keeps the `tel:` hand-off so the app stays usable while developing.
+ * The user's choice comes first. Asking for the phone's own dialer hands the
+ * number to the OS and steps aside — no ringing, no answer, no hang-up
+ * observed, and the outcome recorded by hand on return. That is a real
+ * trade-off someone may want, so it is honoured even on a build that could
+ * carry the call itself.
+ *
+ * Left to itself, it is Twilio whenever the native module is there. Expo Go,
+ * which can never load it, keeps the `tel:` hand-off so the app stays usable
+ * while developing.
  *
  * A native build gets neither: if Twilio is missing from a binary that should
  * have it, the call is refused rather than quietly handed to the phone app.
- * Falling back there produced calls that looked placed, counted no attempt,
- * and left "No result recorded" behind — the failure has to be visible.
+ * Falling back *silently* produced calls that looked placed, counted no
+ * attempt, and left "No result recorded" behind — the failure has to be
+ * visible. A hand-off the user asked for is not that failure.
  */
 export function getCallProvider(): CallProvider {
+  if (getSettings().dialWith === "phone") return deviceProvider;
   if (isTwilioNativeAvailable()) return twilioProvider;
   if (isExpoGo()) return deviceProvider;
 
@@ -76,7 +86,21 @@ export function describeCallProvider(): CallProviderInfo {
   }
 
   const twilioModules = names.filter((name) => /twilio/i.test(name));
-  const inApp = isTwilioNativeAvailable();
+  const chosePhone = getSettings().dialWith === "phone";
+  const inApp = !chosePhone && isTwilioNativeAvailable();
+
+  // A hand-off the user asked for is reported as their choice. Describing it
+  // as a build problem would send someone hunting a fault they created.
+  if (chosePhone) {
+    return {
+      name: "device",
+      inApp: false,
+      reason:
+        "Calls are set to go out through the phone's own dialer, so the app cannot follow them — record each outcome when you come back.",
+      twilioModules,
+      nativeModuleCount: names.length,
+    };
+  }
 
   if (inApp) {
     return {

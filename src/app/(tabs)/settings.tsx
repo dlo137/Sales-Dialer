@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, View } from "react-native";
 import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { RingbackPicker } from "@/components/RingbackPicker";
@@ -20,12 +20,12 @@ export default function SettingsScreen() {
   const { data, refresh } = useQuery(() => ({
     settings: getSettings(),
     suppressed: listSuppressed(),
+    // Re-read with the settings rather than memoized: which provider carries a
+    // call now depends on a setting on this very screen.
+    callProvider: describeCallProvider(),
   }));
 
-  const { settings, suppressed } = data;
-
-  // Which provider carries the call is fixed for the life of the binary.
-  const callProvider = useMemo(() => describeCallProvider(), []);
+  const { settings, suppressed, callProvider } = data;
 
   const [apiKey, setKeyValue] = useState("");
   const [keySaved, setKeySaved] = useState(false);
@@ -97,6 +97,42 @@ export default function SettingsScreen() {
 
         <Divider style={{ marginVertical: spacing.md }} />
 
+        <Label>Place calls with</Label>
+        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
+          {(
+            [
+              ["app", "This app"],
+              ["phone", "Phone dialer"],
+            ] as const
+          ).map(([choice, label]) => (
+            <Pressable
+              key={choice}
+              onPress={() => set("dialWith", choice)}
+              style={[s.chip, settings.dialWith === choice && s.chipActive]}
+            >
+              <Body
+                style={{
+                  fontSize: 13,
+                  fontWeight: "600",
+                  color: settings.dialWith === choice ? colors.onPrimary : colors.textMuted,
+                }}
+              >
+                {label}
+              </Body>
+            </Pressable>
+          ))}
+        </View>
+        <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
+          {settings.dialWith === "phone"
+            ? "Working a list opens each number in the phone's own dialer. The call leaves the app, so ringing, answering and hanging up cannot be followed — the attempt is still counted, and you record the outcome when you come back."
+            : "Calls run inside the app, which is what lets it follow ringing, answering and hanging up, and record the outcome as it happens."}
+          {settings.dialWith === "app" && !callProvider.inApp
+            ? ` ${callProvider.reason}`
+            : ""}
+        </Body>
+
+        <Divider style={{ marginVertical: spacing.md }} />
+
         <Label>Dialing mode</Label>
         <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
           {(["manual", "continuous", "fast"] as const).map((mode) => (
@@ -149,7 +185,9 @@ export default function SettingsScreen() {
           next and starts over at the end. Only you hear it — it is never sent down the call.
           {callProvider.inApp
             ? ""
-            : " This build hands calls to the phone app, which plays its own ringing, so nothing here will sound until in-app calling is available."}
+            : settings.dialWith === "phone"
+              ? " Calls are set to go out through the phone's dialer, which plays its own ringing, so nothing chosen here will sound."
+              : " This build hands calls to the phone app, which plays its own ringing, so nothing here will sound until in-app calling is available."}
         </Body>
 
         <Divider style={{ marginVertical: spacing.md }} />

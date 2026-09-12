@@ -54,7 +54,11 @@
           "audio",
           "voip"
         ],
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "LSApplicationQueriesSchemes": [
+          "tel",
+          "telprompt"
+        ]
       }
     },
     "extra": {
