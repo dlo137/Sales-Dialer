@@ -5,7 +5,7 @@ import { isSupabaseConfigured } from "@/lib/supabase";
 import { startTrace } from "@/lib/debug";
 import { recordCallStep } from "./diagnostics";
 import { classifyCallEnding } from "./endings";
-import { startRingback, stopRingback } from "./ringtone";
+import { claimCallAudio, startRingback, stopRingback } from "./ringtone";
 import type { CallProvider, PlacedCall, PreflightResult, StatusSink } from "./types";
 
 /**
@@ -140,6 +140,30 @@ function getVoice(): TwilioVoice {
   return voice;
 }
 
+/**
+ * Ask Twilio's own device manager for the earpiece, explicitly.
+ *
+ * The OS route selection that runs while the ringback shares the session does
+ * not always leave the earpiece the winner, and `claimCallAudio` only asks the
+ * OS session for the category a call needs — it names no physical output.
+ * This names one: Twilio is the thing actually running the call's audio, and
+ * asking it directly beats hoping the session change was enough.
+ *
+ * Best-effort and never awaited by its caller: a call still works over
+ * whatever Twilio already picked if the device list is empty, has no
+ * earpiece, or the native call rejects the request.
+ */
+async function selectEarpiece(): Promise<void> {
+  try {
+    const { AudioDevice } = loadSdk();
+    const { audioDevices } = await getVoice().getAudioDevices();
+    const earpiece = audioDevices.find((device) => device.type === AudioDevice.Type.Earpiece);
+    await earpiece?.select();
+  } catch {
+    // Twilio's own default route beats a thrown error over a live call.
+  }
+}
+
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
@@ -225,7 +249,8 @@ function wireEvents(
   });
 
   call.on(Call.Event.Connected, () => {
-    stopRingback();
+    claimCallAudio();
+    void selectEarpiece();
     trace("Connected", { sid: call.getSid() });
     report(Call.Event.Connected, { answeredAt: nowSeconds() });
     settle({ ok: true, providerCallId: call.getSid(), providerStatus: Call.Event.Connected });
@@ -447,7 +472,8 @@ export const twilioProvider: CallProvider = {
         }
 
         if (state === Call.State.Connected) {
-          stopRingback();
+          claimCallAudio();
+          void selectEarpiece();
           trace("state is connected", { sid: call.getSid() });
           onStatus({
             providerStatus: Call.Event.Connected,

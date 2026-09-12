@@ -63,18 +63,43 @@ let sounding: RingbackSound | null = null;
  *     route instead of interrupting the call to take it. It also keeps the
  *     session options non-empty, which is what makes expo-audio set the
  *     category without resetting the mode — Twilio's `.voiceChat` mode, and
- *     with it the echo cancellation, survives.
+ *     with it the echo cancellation, survives. It is only right while
+ *     something is sharing the route: see `CALL_OWNS_AUDIO_MODE` and
+ *     `claimCallAudio`, which take it back off once the call is actually live.
  *   - `playsInSilentMode` keeps the ringback audible with the ringer switch
  *     off, which is how a phone in a pocket usually is.
  *
  * The microphone is already granted by this point: the provider's preflight
  * asks for it before the call is placed, so nothing here raises a prompt.
  */
-const CALL_SAFE_AUDIO_MODE = {
+const RINGBACK_AUDIO_MODE = {
   allowsRecording: true,
   shouldRouteThroughEarpiece: true,
   playsInSilentMode: true,
   interruptionMode: "mixWithOthers",
+} as const;
+
+/**
+ * The session claimed by the call once it is actually live.
+ *
+ * `mixWithOthers` is right while the ringback is sharing the route, and wrong
+ * once it stops mattering. A mixing session is not the exclusive one iOS gives
+ * a voice call: it stays in the media volume domain, so the person on the
+ * other end comes through quietly and the volume buttons move the wrong
+ * volume. `doNotMix` gives the call the session to itself — `.playAndRecord`
+ * with nothing but the Bluetooth option — which is what puts the call back in
+ * the call volume domain where the hardware buttons reach it.
+ *
+ * Everything else stays as it was. Recording keeps the microphone in the
+ * session, the earpiece keeps `.defaultToSpeaker` out of it, and the options
+ * are still non-empty, which is what stops expo-audio from resetting the mode
+ * and taking Twilio's `.voiceChat` echo cancellation with it.
+ */
+const CALL_OWNS_AUDIO_MODE = {
+  allowsRecording: true,
+  shouldRouteThroughEarpiece: true,
+  playsInSilentMode: true,
+  interruptionMode: "doNotMix",
 } as const;
 
 function ensureRingPlayer(): AudioPlayer | null {
@@ -173,7 +198,7 @@ export async function startRingback(
   // dialing session says nothing about the fifth — and a configure that failed
   // once would otherwise never be retried.
   try {
-    await setAudioModeAsync(CALL_SAFE_AUDIO_MODE);
+    await setAudioModeAsync(RINGBACK_AUDIO_MODE);
   } catch {
     // Playing on whatever session the call already has beats not playing; a
     // thrown error mid-dial is neither.
@@ -212,6 +237,26 @@ export function stopRingback(): void {
   } catch {
     // Same: the call is what matters.
   }
+}
+
+/**
+ * Claim the audio session for the call, exclusively, now that it is live.
+ *
+ * Deliberately separate from `stopRingback`: that function runs from every
+ * ending the SDK reports for a call — ringing that never connects, a
+ * connect failure, a hangup — and most of those have no live call left to own
+ * the session. Reconfiguring the session for all of them left it grabbed,
+ * recording-capable and exclusive, on the process's shared session with
+ * nothing actually using it. This runs from exactly one place: the call
+ * actually connecting.
+ *
+ * Not awaited by callers: this runs from the SDK's own call events, which
+ * cannot be kept waiting, and a session that stays as it was is a quiet call
+ * rather than a broken one.
+ */
+export function claimCallAudio(): void {
+  stopRingback();
+  void setAudioModeAsync(CALL_OWNS_AUDIO_MODE).catch(() => {});
 }
 
 /**
