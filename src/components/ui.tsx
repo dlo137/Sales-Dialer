@@ -193,9 +193,9 @@ export function TemperatureDot({ temperature, size = 8 }: { temperature: string;
 /**
  * Where a lead sits in the calling order.
  *
- * Tier and score together: the tier is what a caller acts on, the number is
- * what makes two leads in the same tier comparable — and what makes an order
- * that looks odd checkable rather than mysterious.
+ * Tier and estimate together: the tier is what a caller acts on, the
+ * estimated pickup chance is what makes two leads in the same tier comparable —
+ * and what makes an order that looks odd checkable rather than mysterious.
  */
 export function PriorityBadge({ priority }: { priority: LeadPriority }) {
   const c = priorityColor[priority.tier] ?? priorityColor.neutral;
@@ -204,7 +204,7 @@ export function PriorityBadge({ priority }: { priority: LeadPriority }) {
       label={
         priority.tier === "excluded"
           ? priority.tierLabel
-          : `${priority.tierLabel} · ${priority.score}`
+          : `${priority.tierLabel} · ${priority.score}%`
       }
       fg={c.fg}
       bg={c.bg}

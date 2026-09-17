@@ -9,7 +9,7 @@
  *
  *   - Matching is on the whole comment, never a substring, and only against
  *     the vocabulary below. Anything unrecognised is `unknown`, which ranks as
- *     neutral. Guessing that "bi" or "Margaruite" means something would put
+ *     neutral. Guessing that "nn" or "Margaruite" means something would put
  *     invented outcomes into someone else's record, and an invented outcome is
  *     worse than no outcome.
  *   - Nothing here reads a date. The comments carry no reliable timing, so
@@ -22,11 +22,13 @@
  * is worth to the queue is ./priority.ts's business.
  */
 export type SignalKind =
-  /** Line engaged: the strongest evidence in this vocabulary that someone is there. */
+  /** Line engaged, or a fast busy. */
   | "busy"
   /** Rang normally, so the number is live and connected. */
   | "rings_thru"
-  /** Says nothing either way — "x", "na", a blank cell. */
+  /** Dialed, rang out, nobody picked up — "na", "x". */
+  | "no_answer"
+  /** Says nothing about the phone line — "mailer", a blank cell. */
   | "neutral"
   /** A mailbox answered and took a message: a machine picks up this number. */
   | "voicemail_left"
@@ -41,6 +43,8 @@ export type SignalKind =
   | "not_interested"
   | "bad_number"
   | "not_in_service"
+  /** The contact has died. A closing reason of its own, not a number problem. */
+  | "deceased"
   /** Already booked by a teammate. Not a lead any more. */
   | "appointment";
 
@@ -52,19 +56,30 @@ export type SignalKind =
  * "vmleft" without listing any of them twice.
  */
 const VOCABULARY: Record<string, SignalKind> = {
-  // A line in use means a person is using it.
+  // A line in use, or a fast busy. Kept together: the team sheet has too few
+  // fast busies (about 30) to tell them apart.
   busy: "busy",
   fastbz: "busy",
   fastbusy: "busy",
   busydial: "busy",
+  // "Bi", "Bi #" and "BI #" all land here: the "#" goes the same way it does
+  // in "bad #".
+  bi: "busy",
 
   // Rang through normally: the number is connected and someone may pick up.
   ringsthru: "rings_thru",
   ringsthrunml: "rings_thru",
 
-  // Deliberately empty of meaning.
-  x: "neutral",
-  na: "neutral",
+  // No answer. Confirmed by the team on 2026-09-16: on their sheets "na" and
+  // "x" both mean the call rang out, not "not applicable". "N/A" normalizes to
+  // the same key and so reads the same way.
+  na: "no_answer",
+  x: "no_answer",
+
+  // A mail card went out. That is not a phone outcome, so it says nothing
+  // about the line — but it is listed, so it reads as no signal rather than as
+  // a note nobody has looked at.
+  mailer: "neutral",
 
   // A machine answered, and the mailbox works.
   vmleft: "voicemail_left",
@@ -79,6 +94,7 @@ const VOCABULARY: Record<string, SignalKind> = {
 
   hangup: "hung_up",
   hungup: "hung_up",
+  hu: "hung_up",
 
   // Closed out — do not call.
   dnc: "dnc",
@@ -86,7 +102,6 @@ const VOCABULARY: Record<string, SignalKind> = {
   dontcall: "dnc",
 
   ni: "not_interested",
-  nis: "not_interested",
   notinterested: "not_interested",
   ntinterested: "not_interested",
   notint: "not_interested",
@@ -106,9 +121,17 @@ const VOCABULARY: Record<string, SignalKind> = {
   ntinsvc: "not_in_service",
   notinservice: "not_in_service",
   outofservice: "not_in_service",
+  // Not in service, not "not interested". Confirmed by the team on 2026-09-16,
+  // and it is what the 9-16 sheet shows: the callers who write "nis" also
+  // write "ni", and a lead marked "nis" carries a "bad #" or "disc" from
+  // someone else 13 times as often as one marked "ni".
+  nis: "not_in_service",
+
+  deceased: "deceased",
 
   appt: "appointment",
   appointment: "appointment",
+  booked: "appointment",
 };
 
 /** Kinds that take a lead out of the calling queue for good. */
@@ -117,6 +140,7 @@ const EXCLUDING: readonly SignalKind[] = [
   "not_interested",
   "bad_number",
   "not_in_service",
+  "deceased",
   "appointment",
 ];
 
@@ -128,6 +152,7 @@ export function isExcludingKind(kind: SignalKind): boolean {
 export const SIGNAL_LABELS: Record<SignalKind, string> = {
   busy: "Busy",
   rings_thru: "Rings through",
+  no_answer: "No answer",
   neutral: "No signal",
   voicemail_left: "Voicemail",
   voicemail_full: "Voicemail full",
@@ -137,6 +162,7 @@ export const SIGNAL_LABELS: Record<SignalKind, string> = {
   not_interested: "Not interested",
   bad_number: "Bad number",
   not_in_service: "Not in service",
+  deceased: "Deceased",
   appointment: "Appointment booked",
 };
 

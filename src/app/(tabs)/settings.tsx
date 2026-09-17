@@ -199,6 +199,12 @@ export default function SettingsScreen() {
           onChange={(v) => set("shuffleEnabled", v)}
         />
         <Toggle
+          label="Explore uncertain leads"
+          hint="Now and then, call a group of leads the pickup estimate is still unsure about, in proportion to the chance it is really the better bet, so the ranking keeps learning from your calls. Off ranks strictly on the current estimate."
+          value={settings.explorationEnabled}
+          onChange={(v) => set("explorationEnabled", v)}
+        />
+        <Toggle
           label="Haptics"
           hint="Vibrate on call actions"
           value={settings.hapticsEnabled}

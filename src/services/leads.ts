@@ -2,6 +2,8 @@ import { and, asc, desc, eq, isNotNull, like, or, sql, type SQL } from "drizzle-
 import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type Lead } from "@/db/schema";
 import { cityPredicate } from "@/lib/dialing/engine";
+import { pickupModel } from "@/lib/dialing/history";
+import type { PickupModel } from "@/lib/dialing/model";
 import { DEFAULT_TEMPERATURE, TERMINAL_STATUS_SQL } from "@/lib/dialing/outcomes";
 import { scoreLead, type LeadPriority } from "@/lib/dialing/priority";
 import { formatPhoneForDisplay, parsePhone, phoneSearchKey } from "@/lib/phone";
@@ -25,17 +27,19 @@ export type LeadRow = Lead & {
    *
    * Derived on read rather than stored, so it follows the comments and the
    * call history without anything having to remember to recalculate it. The
-   * work is string handling on one row — see lib/dialing/priority.ts.
+   * estimate comes from the same model the queue orders on — see
+   * lib/dialing/priority.ts and lib/dialing/history.ts.
    */
   priority: LeadPriority;
 };
 
-export function decorate(lead: Lead): LeadRow {
+/** Pass `model` when decorating many rows, so it is looked up once. */
+export function decorate(lead: Lead, model: PickupModel = pickupModel()): LeadRow {
   return {
     ...lead,
     phoneDisplay: formatPhoneForDisplay(lead.phonePrimary, lead.phonePrimaryRaw),
     phoneSecondaryDisplay: formatPhoneForDisplay(lead.phoneSecondary, lead.phoneSecondaryRaw),
-    priority: scoreLead(lead),
+    priority: scoreLead(lead, model),
   };
 }
 
@@ -158,8 +162,9 @@ export function queryLeads(listId: number, query: LeadQuery): LeadPage {
     .offset((query.page - 1) * query.pageSize)
     .all();
 
+  const model = pickupModel();
   return {
-    rows: rows.map(decorate),
+    rows: rows.map((row) => decorate(row, model)),
     total,
     page: query.page,
     pageSize: query.pageSize,

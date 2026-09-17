@@ -7,6 +7,7 @@ import { parsePhone } from "@/lib/phone";
 import { decorate } from "@/services/leads";
 import { beginCallDiagnostics, recordCallStep } from "@/lib/calling/diagnostics";
 import { assertDialable } from "@/lib/dialing/engine";
+import { invalidatePickupModel } from "@/lib/dialing/history";
 import type { Outcome, Temperature } from "@/lib/dialing/outcomes";
 import {
   nextLineForLead,
@@ -551,6 +552,11 @@ export function recordDisposition(
   }
 
   db.update(leads).set(leadUpdates).where(eq(leads.id, lead.id)).run();
+
+  // A finished call is new evidence for the pickup estimate. The model notices
+  // new calls by itself, but not an outcome written onto a call that had
+  // already ended, so it is told.
+  invalidatePickupModel();
 
   // Do Not Call blocks the number everywhere, forever.
   if (resolution.suppress && lead.phonePrimary) {

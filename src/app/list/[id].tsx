@@ -24,7 +24,7 @@ import { useQuery } from "@/lib/use-query";
 import { parseCoworkerNotes } from "@/lib/imports/coworkers";
 import { citiesForList, queryLeads, type LeadRow } from "@/services/leads";
 import { deleteList, duplicateList, getListWithStats, updateList } from "@/services/lists";
-import { exportFilename, exportListToCsv } from "@/services/export";
+import { exportCallHistoryCsv, exportFilename, exportListToCsv } from "@/services/export";
 import { moveToNextLead, startOrResumeSession } from "@/services/sessions";
 import { getSettings } from "@/services/settings";
 import { DEFAULT_LEAD_QUERY, FILTER_LABELS, LEAD_FILTERS, type LeadFilter } from "@/services/types";
@@ -94,13 +94,13 @@ export default function ListScreen() {
     router.push(`/dial/${session.id}`);
   }
 
-  async function exportCsv() {
+  async function exportCsv(kind: "leads" | "calls" = "leads") {
     try {
-      const csv = exportListToCsv(listId);
+      const csv = kind === "calls" ? exportCallHistoryCsv(listId) : exportListToCsv(listId);
       const dir = new Directory(Paths.cache, "exports");
       if (!dir.exists) dir.create({ intermediates: true });
 
-      const file = new File(dir, exportFilename(list!.name));
+      const file = new File(dir, exportFilename(list!.name, kind));
       if (file.exists) file.delete();
       file.create();
       file.write(csv);
@@ -142,6 +142,7 @@ export default function ListScreen() {
         },
       },
       { text: "Export CSV", onPress: () => void exportCsv() },
+      { text: "Export call history", onPress: () => void exportCsv("calls") },
       {
         text: "Delete list",
         style: "destructive",

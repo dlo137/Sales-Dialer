@@ -6,10 +6,10 @@ import { colors, radius, spacing, type } from "@/theme";
 /**
  * Why this lead is where it is in the queue.
  *
- * The ranking is a judgement made from someone else's shorthand, so it shows
- * its work: the tier a caller acts on, the score that separates two leads in
- * the same tier, what the lead's outcome currently is and which source says
- * so, and the arithmetic behind the number.
+ * The ranking is an estimate built partly from someone else's shorthand, so it
+ * shows its work: the tier a caller acts on, the estimated pickup chance that
+ * separates two leads in the same tier, what the lead's outcome currently is
+ * and which source says so, and the counts behind the number.
  *
  * `source` matters more than it looks. A comment carries no reliable date, so
  * "Voicemail" read off the sheet is not the same claim as "Voicemail" recorded
@@ -41,7 +41,8 @@ export function PriorityPanel({
     <View style={s.wrap}>
       <View style={s.headRow}>
         <PriorityBadge priority={priority} />
-        <Body style={{ fontSize: 13, flexShrink: 1 }} numberOfLines={1}>
+        {/* Allowed to wrap: with nothing recognised, this is the note itself. */}
+        <Body style={{ fontSize: 13, flexShrink: 1 }}>
           {priority.currentOutcome.label}
           {source ? <Body faint style={{ fontSize: 12 }}>{` ${source}`}</Body> : null}
         </Body>
@@ -59,11 +60,13 @@ export function PriorityPanel({
         {priority.reason}
       </Body>
 
+      {/* The overall rate, then what this lead's group moves it by, in
+        * percentage points — the lines add up to the estimate below. */}
       {detailed && priority.factors.length > 0 ? (
         <View style={s.factors}>
-          {priority.factors.map((factor) => (
+          {priority.factors.map((factor, i) => (
             <View key={factor.label} style={s.factorRow}>
-              <Body faint style={{ fontSize: 12, flex: 1 }} numberOfLines={1}>
+              <Body faint style={{ fontSize: 12, flex: 1 }}>
                 {factor.label}
               </Body>
               <Body
@@ -71,21 +74,23 @@ export function PriorityPanel({
                   fontSize: 12,
                   ...type.tabular,
                   color:
-                    factor.points > 0
-                      ? colors.success
-                      : factor.points < 0
-                        ? colors.danger
-                        : colors.textFaint,
+                    i === 0
+                      ? colors.textMuted
+                      : factor.points > 0
+                        ? colors.success
+                        : factor.points < 0
+                          ? colors.danger
+                          : colors.textFaint,
                 }}
               >
-                {factor.points > 0 ? `+${factor.points}` : factor.points}
+                {i === 0 ? `${factor.points}%` : `${factor.points > 0 ? "+" : ""}${factor.points} pts`}
               </Body>
             </View>
           ))}
           <View style={s.factorRow}>
-            <Body style={{ fontSize: 12, fontWeight: "700", flex: 1 }}>Priority score</Body>
+            <Body style={{ fontSize: 12, fontWeight: "700", flex: 1 }}>Estimated pickup chance</Body>
             <Body style={{ fontSize: 12, fontWeight: "700", ...type.tabular }}>
-              {priority.score}
+              {priority.score}%
             </Body>
           </View>
         </View>

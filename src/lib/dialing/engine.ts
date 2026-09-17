@@ -2,8 +2,10 @@ import { and, asc, eq, inArray, isNull, notInArray, or, sql, type SQL } from "dr
 import { getDb } from "@/db";
 import { leads, suppressionList, type Lead } from "@/db/schema";
 import { getSettings } from "@/services/settings";
+import { pickupModel } from "./history";
+import { explorationPick, type ExplorationPick, type PickupModel, type PickupState } from "./model";
 import { TERMINAL_STATUSES } from "./outcomes";
-import { rankLead, scoreLead, type LeadPriority } from "./priority";
+import { rankLead, scoreLead, withExploration, type LeadPriority } from "./priority";
 import { checkEligibility, type EligibilityResult } from "./rules";
 
 /**
@@ -17,10 +19,10 @@ import { checkEligibility, type EligibilityResult } from "./rules";
  * Two gates, in order. SQL answers "may this lead be dialed at all" — archived,
  * DNC, suppressed, out of attempts, waiting on a retry. Then ./priority.ts
  * reads the team's comments, which SQL cannot: it drops the leads somebody has
- * closed out (booked, not interested, bad number) and ranks the rest by how
- * likely they are to put a live person on the phone. Every read goes through
- * one of those paths, so the queue, the preview and the counts cannot disagree
- * about who is callable.
+ * closed out (booked, not interested, bad number) and ranks the rest by the
+ * estimated chance the next call is picked up (./model.ts, counted from this
+ * app's calls by ./history.ts). Every read goes through one of those paths, so
+ * the queue, the preview and the counts cannot disagree about who is callable.
  */
 
 export type QueueOptions = {
@@ -86,15 +88,48 @@ function eligibilityPredicate(
 }
 
 /**
+ * A stable pseudo-random key per lead, for shuffle mode.
+ *
+ * Seeded by the model's call clock, so the shuffled order holds still while a
+ * lead is on screen — the preview and the lead dialed agree — and changes after
+ * every call. The same arithmetic runs in SQL for the bounded reads and here
+ * for the final sort, so both put ties in the same order.
+ */
+const SHUFFLE_MODULUS = 4294967291;
+
+/**
+ * A multiplier per seed. Adding the seed instead would shift every key by the
+ * same amount and keep their order; a different multiplier modulo a prime
+ * gives a different order, and consecutive seeds land far apart. Kept below
+ * the modulus so `id × multiplier` stays exact in both JavaScript and SQLite
+ * for any realistic id.
+ */
+function shuffleMultiplier(seed: number): number {
+  const m = ((seed + 1) * 2654435761) % SHUFFLE_MODULUS;
+  return m === 0 ? 1 : m;
+}
+
+function shuffleKey(id: number, seed: number): number {
+  return (id * shuffleMultiplier(seed)) % SHUFFLE_MODULUS;
+}
+
+/**
  * Base order the ranking builds on, which produces the pass-based behaviour:
  *
  *   John #1, Sarah #1, Mike #1, ... then John #2, Sarah #2, Mike #2
  *
  * Sorting by attempt_count first drains every first attempt before any second
  * attempt starts; `next_attempt_at` then keeps a retry from jumping the queue.
- * Priority reorders leads *within* a pass — see `rankedRefs`.
+ * The estimate reorders leads *within* a pass — see `rankedRefs`. With shuffle
+ * on, leads the estimate cannot tell apart come in shuffled order instead.
  */
-function queueOrder() {
+function queueOrder(shuffleSeed: number | null) {
+  if (shuffleSeed !== null) {
+    return [
+      asc(leads.attemptCount),
+      asc(sql`((${leads.id} * ${shuffleMultiplier(shuffleSeed)}) % ${SHUFFLE_MODULUS})`),
+    ];
+  }
   return [asc(leads.attemptCount), asc(sql`COALESCE(${leads.nextAttemptAt}, 0)`), asc(leads.id)];
 }
 
@@ -105,26 +140,31 @@ const RANKING_COLUMNS = {
   coworkerNotes: leads.coworkerNotes,
   lastOutcome: leads.lastOutcome,
   attemptCount: leads.attemptCount,
-  phoneSecondary: leads.phoneSecondary,
   nextAttemptAt: leads.nextAttemptAt,
 };
 
 /**
  * Whether a lead carries any comment at all.
  *
- * The one shortcut the comment gate allows: only a comment can exclude a
- * lead, and an uncommented lead always scores the neutral anchor. So a count
- * never has to read the uncommented rows — SQLite counts them where they are,
- * and only the commented ones come back — and a top-of-queue read only needs
- * enough of them to fill the top. On a list a team has partly worked, that is
- * most of the rows never leaving the database.
+ * Only a comment can exclude a lead, so a count never has to read the
+ * uncommented rows — SQLite counts them where they are, and only the commented
+ * ones come back. On a list a team has partly worked, that is most of the rows
+ * never leaving the database.
  */
 const HAS_COMMENTS = sql`(COALESCE(${leads.notes}, '') <> '' OR COALESCE(${leads.coworkerNotes}, '') <> '')`;
 const NO_COMMENTS = sql`(COALESCE(${leads.notes}, '') = '' AND COALESCE(${leads.coworkerNotes}, '') = '')`;
 
-/** The alternate number is the only other thing that moves an uncommented lead. */
-const HAS_SECOND_NUMBER = sql`COALESCE(${leads.phoneSecondary}, '') <> ''`;
-const NO_SECOND_NUMBER = sql`COALESCE(${leads.phoneSecondary}, '') = ''`;
+/**
+ * Leads the estimate knows nothing about: no comment, and no outcome of ours.
+ *
+ * Every one of them gets the same estimate, so a top-of-queue read only needs
+ * the first few of them in `queueOrder`. It used to take every uncommented lead
+ * as alike, which was wrong once our own last outcome moved the score: in a
+ * later pass the dialer could offer a lead whose last call hit voicemail ahead
+ * of one that was busy only because its id was lower.
+ */
+const PLAIN = sql`(${NO_COMMENTS} AND ${leads.lastOutcome} IS NULL)`;
+const HAS_EVIDENCE = sql`(${HAS_COMMENTS} OR ${leads.lastOutcome} IS NOT NULL)`;
 
 export type RankedLead = { lead: Lead; priority: LeadPriority };
 
@@ -132,13 +172,42 @@ export type RankedLead = { lead: Lead; priority: LeadPriority };
 type RankedRef = {
   id: number;
   attemptCount: number;
-  score: number;
+  /** Estimated pickup chance the queue orders on. */
+  rate: number;
+  state: PickupState;
   /** Kept so a retry that came due earlier still goes first. */
   readyAt: number;
+  /** Set when exploration moved this lead to the front. */
+  exploration?: ExplorationPick;
 };
 
 /**
- * The queue as a ranked list of ids, best chance of a live conversation first.
+ * Put the next pick at the front of the queue.
+ *
+ * The estimate picks the best-looking group; exploration sometimes picks
+ * another group on offer in the same pass, in proportion to the chance that
+ * group is really better (./model.ts). Only the head moves — the rest of the
+ * queue stays in estimate order, and no pass is skipped.
+ */
+function applyExploration(refs: RankedRef[], model: PickupModel): RankedRef[] {
+  if (refs.length < 2) return refs;
+
+  const pass = refs[0].attemptCount;
+  const states = [...new Set(refs.filter((ref) => ref.attemptCount === pass).map((ref) => ref.state))];
+  if (states.length < 2) return refs;
+
+  const pick = explorationPick(model, states);
+  if (!pick || pick.chosen === refs[0].state) return refs;
+
+  const index = refs.findIndex((ref) => ref.attemptCount === pass && ref.state === pick.chosen);
+  if (index <= 0) return refs;
+
+  const moved = { ...refs[index], exploration: pick };
+  return [moved, ...refs.slice(0, index), ...refs.slice(index + 1)];
+}
+
+/**
+ * The queue as a ranked list of ids, best chance of a pickup first.
  *
  * Ranking reads only the few columns it needs, and whole leads are fetched
  * afterwards for the handful actually being shown. The dialer re-reads this
@@ -147,10 +216,8 @@ type RankedRef = {
  * stutters.
  *
  * Attempt passes stay the outer key. The queue's standing promise is that
- * every first attempt happens before any second, so priority sorts leads
- * within a pass rather than across passes — which also keeps the score honest:
- * the number shown against a lead orders it against the leads it is actually
- * competing with.
+ * every first attempt happens before any second, so the estimate sorts leads
+ * within a pass rather than across passes.
  *
  * Comment-excluded leads are dropped here, so nothing downstream can hand one
  * back.
@@ -162,12 +229,14 @@ function rankedRefs(
     cities,
     skipLeadIds,
   }: QueueOptions,
+  model: PickupModel,
   /** Only the top of the queue is needed — see the bounded reads below. */
   limit?: number,
 ): RankedRef[] {
-  const { shuffleEnabled, maxAttempts } = getSettings();
+  const { shuffleEnabled, explorationEnabled, maxAttempts } = getSettings();
   const db = getDb();
   const base = eligibilityPredicate(listId, maxAttempts, nowSeconds, cities);
+  const seed = shuffleEnabled ? model.clock : null;
 
   // Skipped leads come out of the running order entirely. Holding back only
   // the lead on screen made the queue alternate between two people forever:
@@ -175,49 +244,47 @@ function rankedRefs(
   const skipped = skipLeadIds?.length ? notInArray(leads.id, skipLeadIds) : undefined;
 
   const read = (where: SQL, rows?: number) => {
-    const query = db.select(RANKING_COLUMNS).from(leads).where(where).orderBy(...queueOrder());
+    const query = db.select(RANKING_COLUMNS).from(leads).where(where).orderBy(...queueOrder(seed));
     return rows === undefined ? query.all() : query.limit(rows).all();
   };
 
   /**
    * Asking for the top of the queue does not need every lead read.
    *
-   * Uncommented leads all score the same, so only the first `limit` of them
-   * can reach the top — and they split in two, because an alternate number is
-   * worth a little. Reading `limit` from each group is exact: within a group
-   * the score is constant, so `queueOrder` already has them in final order.
-   * The commented leads are read in full, and there are far fewer of them.
+   * Leads with no comment and no outcome of ours all get the same estimate, so
+   * only the first `limit` of them can reach the top, and `queueOrder` already
+   * has them in final order. Everything else is read in full, and there are
+   * far fewer of those.
    */
   const candidates =
     limit === undefined
       ? read(and(base, skipped)!)
-      : [
-          ...read(and(base, skipped, HAS_COMMENTS)!),
-          ...read(and(base, skipped, NO_COMMENTS, HAS_SECOND_NUMBER)!, limit),
-          ...read(and(base, skipped, NO_COMMENTS, NO_SECOND_NUMBER)!, limit),
-        ];
+      : [...read(and(base, skipped, HAS_EVIDENCE)!), ...read(and(base, skipped, PLAIN)!, limit)];
 
   const refs: RankedRef[] = [];
   for (const row of candidates) {
-    const { score, excluded } = rankLead(row);
+    const { rate, state, excluded } = rankLead(row, model);
     if (excluded) continue;
     refs.push({
       id: row.id,
       attemptCount: row.attemptCount,
-      score,
+      rate,
+      state,
       readyAt: row.nextAttemptAt ?? 0,
     });
   }
 
-  return refs.sort((a, b) => {
+  refs.sort((a, b) => {
     if (a.attemptCount !== b.attemptCount) return a.attemptCount - b.attemptCount;
-    if (a.score !== b.score) return b.score - a.score;
-    if (shuffleEnabled) return Math.random() - 0.5;
-    // Bounded reads arrive in three batches, so `queueOrder`'s remaining keys
+    if (a.rate !== b.rate) return b.rate - a.rate;
+    // Bounded reads arrive in two batches, so `queueOrder`'s remaining keys
     // are applied here rather than relied on from the query.
+    if (seed !== null) return shuffleKey(a.id, seed) - shuffleKey(b.id, seed);
     if (a.readyAt !== b.readyAt) return a.readyAt - b.readyAt;
     return a.id - b.id;
   });
+
+  return explorationEnabled ? applyExploration(refs, model) : refs;
 }
 
 /** The leads behind a set of ids, keyed by id — one query, any order. */
@@ -227,7 +294,7 @@ function leadsById(ids: number[]): Map<number, Lead> {
 }
 
 /** Turn ranked ids into leads, keeping the ranked order. */
-function hydrate(refs: RankedRef[]): RankedLead[] {
+function hydrate(refs: RankedRef[], model: PickupModel): RankedLead[] {
   if (refs.length === 0) return [];
 
   const rows = leadsById(refs.map((ref) => ref.id));
@@ -236,7 +303,9 @@ function hydrate(refs: RankedRef[]): RankedLead[] {
   for (const ref of refs) {
     const lead = rows.get(ref.id);
     // A lead deleted between the two reads simply is not in the queue.
-    if (lead) ranked.push({ lead, priority: scoreLead(lead) });
+    if (!lead) continue;
+    const priority = scoreLead(lead, model);
+    ranked.push({ lead, priority: ref.exploration ? withExploration(priority, ref.exploration, model) : priority });
   }
 
   return ranked;
@@ -276,14 +345,15 @@ function countDialable(where: SQL): number {
  * question.
  */
 export function rankedQueue(options: QueueOptions, limit?: number): RankedLead[] {
-  const refs = rankedRefs(options, limit);
-  return hydrate(limit === undefined ? refs : refs.slice(0, limit));
+  const model = pickupModel();
+  const refs = rankedRefs(options, model, limit);
+  return hydrate(limit === undefined ? refs : refs.slice(0, limit), model);
 }
 
 /** The next lead to dial, or null when the list is finished for now. */
 export function getNextEligibleLead(options: QueueOptions): Lead | null {
   // Two, not one: the lead being held back may well be the top of the queue.
-  const refs = rankedRefs(options, options.excludeLeadId ? 2 : 1);
+  const refs = rankedRefs(options, pickupModel(), options.excludeLeadId ? 2 : 1);
   if (refs.length === 0) return null;
 
   // Holding a lead back is only a tie-breaker: if they are the only one left,

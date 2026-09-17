@@ -1,7 +1,8 @@
-import { desc, eq, inArray } from "drizzle-orm";
+import { asc, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { callAttempts } from "@/db/schema";
-import { outcomeDefinition, type Outcome } from "@/lib/dialing/outcomes";
+import { callAttempts, leads } from "@/db/schema";
+import { pickedUp, stateAfter } from "@/lib/dialing/history";
+import { isOutcome, outcomeDefinition, type Outcome } from "@/lib/dialing/outcomes";
 import { formatPhoneForDisplay } from "@/lib/phone";
 import { allLeadsForExport } from "./leads";
 
@@ -88,10 +89,126 @@ export function exportListToCsv(listId: number): string {
   return `﻿${lines.join("\r\n")}\r\n`;
 }
 
-export function exportFilename(listName: string): string {
+export function exportFilename(listName: string, kind: "leads" | "calls" = "leads"): string {
   const safe = listName.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "") || "leads";
   const stamp = new Date().toISOString().slice(0, 10);
-  return `${safe}-${stamp}.csv`;
+  return kind === "calls" ? `${safe}-calls-${stamp}.csv` : `${safe}-${stamp}.csv`;
+}
+
+/** Unix seconds as ISO 8601 in UTC, so the file means the same thing anywhere. */
+function isoUtc(seconds: number | null | undefined): string {
+  return seconds ? new Date(seconds * 1000).toISOString() : "";
+}
+
+/** The area code of a North American E.164 number, or "". */
+function areaCode(e164: string | null | undefined): string {
+  return e164 && /^\+1\d{10}$/.test(e164) ? e164.slice(2, 5) : "";
+}
+
+const CALL_HEADERS = [
+  "attempt_id",
+  "lead_id",
+  "attempt_number",
+  "line",
+  "phone_dialed",
+  "area_code",
+  "provider",
+  "outcome",
+  "picked_up",
+  "previous_outcome",
+  "state_before_from_calls",
+  "provider_status",
+  "started_at_utc",
+  "answered_at_utc",
+  "ended_at_utc",
+  "duration_seconds",
+  "lead_imported_at_utc",
+  "city",
+  "state",
+  "postal_code",
+  "team_notes_at_export",
+  "coworker_notes_at_export",
+];
+
+/**
+ * Every call on a list, one row per attempt, for analysing what gets picked up.
+ *
+ * The lead export keeps only each lead's latest outcome, which is exactly the
+ * wrong shape for that: the question is what happened on each call given what
+ * came before it. So this writes each attempt in the order it was made, with
+ * the previous finished outcome alongside and the state the pickup model would
+ * have put the lead in from our own calls alone.
+ *
+ * Times are the app's own records, in UTC. `answered_at_utc` comes from the
+ * provider and is also set when a voicemail picks up; `picked_up` is the
+ * disposition, which is what the model counts. Team notes are as they stand
+ * today — a re-import can rewrite them after a call — and are labelled so.
+ */
+export function exportCallHistoryCsv(listId: number): string {
+  const rows = getDb()
+    .select({
+      attempt: callAttempts,
+      phoneSecondary: leads.phoneSecondary,
+      leadCreatedAt: leads.createdAt,
+      city: leads.city,
+      state: leads.state,
+      postalCode: leads.postalCode,
+      notes: leads.notes,
+      coworkerNotes: leads.coworkerNotes,
+    })
+    .from(callAttempts)
+    .innerJoin(leads, eq(leads.id, callAttempts.leadId))
+    .where(eq(callAttempts.listId, listId))
+    .orderBy(asc(callAttempts.leadId), asc(callAttempts.attemptNumber), asc(callAttempts.id))
+    .all();
+
+  const lines = [CALL_HEADERS.join(",")];
+  let leadId: number | null = null;
+  let previous: Outcome | null = null;
+
+  for (const row of rows) {
+    const a = row.attempt;
+    if (a.leadId !== leadId) {
+      leadId = a.leadId;
+      previous = null;
+    }
+    const outcome = isOutcome(a.outcome) ? a.outcome : null;
+    const picked = outcome ? pickedUp(outcome) : null;
+    const alternate = Boolean(row.phoneSecondary) && a.phoneNumber === row.phoneSecondary;
+
+    lines.push(
+      [
+        a.id,
+        a.leadId,
+        a.attemptNumber,
+        alternate ? "alternate" : "primary",
+        a.phoneNumber,
+        areaCode(a.phoneNumber),
+        a.provider,
+        a.outcome ?? "",
+        picked === null ? "" : picked,
+        previous ?? "",
+        stateAfter(previous),
+        a.providerStatus,
+        isoUtc(a.startedAt ?? a.createdAt),
+        isoUtc(a.answeredAt),
+        isoUtc(a.endedAt),
+        a.durationSeconds,
+        isoUtc(row.leadCreatedAt),
+        row.city,
+        row.state,
+        row.postalCode,
+        row.notes,
+        row.coworkerNotes,
+      ]
+        .map(csvCell)
+        .join(","),
+    );
+
+    if (outcome) previous = outcome;
+  }
+
+  return `\uFEFF${lines.join("\r\n")}\r\n`;
 }
 
 export function listCallHistoryCount(listId: number): number {

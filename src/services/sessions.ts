@@ -5,9 +5,10 @@ import {
   countReadyNow,
   countRemaining,
   getNextEligibleLead,
-  getQueuePreview,
   nextRetryAvailableAt,
+  rankedQueue,
 } from "@/lib/dialing/engine";
+import { pickupModel } from "@/lib/dialing/history";
 import { decorate, type LeadRow } from "./leads";
 import { activeAttemptForLead } from "./calls";
 import { getSettings } from "./settings";
@@ -304,10 +305,20 @@ export function sessionStats(sessionId: number): SessionStats {
   };
 }
 
+/**
+ * Up next, in the order the dialer will call them.
+ *
+ * Carries the queue's own priorities rather than re-deriving them, so a lead
+ * the queue moved to the front to explore says so.
+ */
 export function queuePreview(sessionId: number, limit = 12): LeadRow[] {
   const session = getSession(sessionId);
   if (!session) return [];
-  return getQueuePreview(session.listId, limit, undefined, sessionCities(session)).map(decorate);
+  const model = pickupModel();
+  return rankedQueue({ listId: session.listId, cities: sessionCities(session) }, limit).map((entry) => ({
+    ...decorate(entry.lead, model),
+    priority: entry.priority,
+  }));
 }
 
 /** Everything the dialer screen needs, in one round trip. */
@@ -320,12 +331,23 @@ export function sessionSnapshot(sessionId: number) {
     : null;
 
   const activeAttempt = current ? activeAttemptForLead(current.id) : null;
+  const queue = queuePreview(sessionId);
+
+  // The lead on screen was the head of this same queue when it was picked, and
+  // stays there until a call is made. Its queue priority says whether it was an
+  // exploration pick; the plain reading would not.
+  const head = queue[0];
+  const currentLead = current
+    ? head?.id === current.id
+      ? { ...decorate(current), priority: head.priority }
+      : decorate(current)
+    : null;
 
   return {
     session,
-    currentLead: current ? decorate(current) : null,
+    currentLead,
     activeAttempt,
-    queue: queuePreview(sessionId),
+    queue,
     stats: sessionStats(sessionId),
   };
 }

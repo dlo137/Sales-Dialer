@@ -30,6 +30,11 @@ export type AppSettings = {
   betweenCallDelay: number;
   dialingMode: "manual" | "continuous" | "fast";
   shuffleEnabled: boolean;
+  /**
+   * Give a share of picks to groups of leads the pickup estimate is still
+   * unsure about, so the ranking keeps learning. See lib/dialing/model.ts.
+   */
+  explorationEnabled: boolean;
   fastModeDelay: number;
   /** Region used to normalize numbers that have no country code. */
   phoneRegion: string;
@@ -48,6 +53,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   betweenCallDelay: 5,
   dialingMode: "manual",
   shuffleEnabled: false,
+  explorationEnabled: true,
   fastModeDelay: 2,
   phoneRegion: "US",
   hapticsEnabled: true,
@@ -58,7 +64,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 const KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[];
 
-const BOOLEAN_KEYS: (keyof AppSettings)[] = ["shuffleEnabled", "hapticsEnabled", "callDiagnostics"];
+const BOOLEAN_KEYS: (keyof AppSettings)[] = [
+  "shuffleEnabled",
+  "explorationEnabled",
+  "hapticsEnabled",
+  "callDiagnostics",
+];
 const STRING_KEYS: (keyof AppSettings)[] = [
   "dialingMode",
   "phoneRegion",
@@ -97,6 +108,7 @@ function sanitize(input: Record<string, unknown>): AppSettings {
         ? (mode as AppSettings["dialingMode"])
         : DEFAULT_SETTINGS.dialingMode,
     shuffleEnabled: Boolean(input.shuffleEnabled),
+    explorationEnabled: Boolean(input.explorationEnabled),
     fastModeDelay: clamp(input.fastModeDelay, 0, 60, DEFAULT_SETTINGS.fastModeDelay),
     phoneRegion: /^[A-Z]{2}$/.test(region) ? region : DEFAULT_SETTINGS.phoneRegion,
     hapticsEnabled: Boolean(input.hapticsEnabled),

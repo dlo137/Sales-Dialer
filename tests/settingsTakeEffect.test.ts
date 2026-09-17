@@ -54,6 +54,24 @@ function seed(fields: Record<string, unknown> = {}) {
     .get();
 }
 
+/**
+ * A finished call on another list: moves the pickup model's call clock on
+ * without touching this list's leads or the counts.
+ */
+function finishCallElsewhere() {
+  const now = NOW();
+  const other = getDb().insert(leadLists).values({ name: "elsewhere", createdAt: now, updatedAt: now }).returning().get();
+  const lead = getDb()
+    .insert(leads)
+    .values({ listId: other.id, fullName: "elsewhere", phonePrimary: "+14075559998", status: "attempted", createdAt: now, updatedAt: now })
+    .returning()
+    .get();
+  getDb()
+    .insert(callAttempts)
+    .values({ leadId: lead.id, listId: other.id, attemptNumber: 1, phoneNumber: "+14075559998", callState: "ENDED", createdAt: now })
+    .run();
+}
+
 /** The lead as it stands now, after a disposition has been written. */
 function reread(id: number) {
   const row = getDb().select().from(leads).where(eq(leads.id, id)).get();
@@ -224,32 +242,63 @@ describe("shuffle mode", () => {
     expect(new Set(runs.map((run) => run.join(","))).size).toBe(1);
   });
 
-  it("varies the order of equally-ranked leads when it is on", () => {
+  it("varies the order of equally-ranked leads from one call to the next when it is on", () => {
     seedTen();
     updateSettings({ shuffleEnabled: true });
 
-    const orders = new Set(
-      Array.from({ length: 20 }, () =>
-        rankedQueue({ listId })
-          .map((entry) => entry.lead.id)
-          .join(","),
-      ),
-    );
+    const orders = new Set<string>();
+    for (let call = 0; call < 20; call += 1) {
+      const order = rankedQueue({ listId }).map((entry) => entry.lead.id).join(",");
+      // Holds still while a lead is on screen, so the preview and the dial agree.
+      expect(rankedQueue({ listId }).map((entry) => entry.lead.id).join(",")).toBe(order);
+      orders.add(order);
+      finishCallElsewhere();
+    }
 
-    // Twenty draws from ten leads landing on one order would take a miracle.
+    // Twenty calls over ten leads landing on one order would take a miracle.
     expect(orders.size).toBeGreaterThan(1);
   });
 
   it("never lets the shuffle reorder the ranking itself", () => {
-    seed({ notes: "VM FULL" });
-    const busy = seed({ notes: "BUSY" });
-    seed({ notes: "vm left" });
-    updateSettings({ shuffleEnabled: true });
+    const full = seed({ notes: "VM FULL" });
+    seed({ notes: "BUSY" });
+    const left = seed({ notes: "vm left" });
+    updateSettings({ shuffleEnabled: true, explorationEnabled: false });
 
-    for (let i = 0; i < 10; i += 1) {
-      // Shuffle breaks ties; it does not outrank the evidence.
-      expect(getNextEligibleLead({ listId })?.id).toBe(busy.id);
+    const picked = new Set<number>();
+    for (let call = 0; call < 10; call += 1) {
+      // Shuffle breaks ties between the two voicemail leads; it never puts the
+      // busy lead, which the estimate ranks last, in front of them.
+      const id = getNextEligibleLead({ listId })!.id;
+      expect([full.id, left.id]).toContain(id);
+      picked.add(id);
+      finishCallElsewhere();
     }
+    expect(picked.size).toBe(2);
+  });
+});
+
+describe("exploration", () => {
+  it("sometimes calls a group the estimate is less sure of when it is on, never when it is off", () => {
+    const noAnswer = seed({ notes: "na" });
+    const mailbox = seed({ notes: "vm left" });
+
+    const heads = (explorationEnabled: boolean) => {
+      updateSettings({ explorationEnabled });
+      const ids: number[] = [];
+      for (let call = 0; call < 40; call += 1) {
+        ids.push(getNextEligibleLead({ listId })!.id);
+        finishCallElsewhere();
+      }
+      return ids;
+    };
+
+    const on = heads(true);
+    expect(on).toContain(noAnswer.id);
+    // Mostly still the better group.
+    expect(on.filter((id) => id === mailbox.id).length).toBeGreaterThan(on.length / 2);
+
+    expect(new Set(heads(false))).toEqual(new Set([mailbox.id]));
   });
 });
 
