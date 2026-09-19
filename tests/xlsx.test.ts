@@ -184,6 +184,40 @@ describe("xlsx reader", () => {
     expect(rows[1]).toEqual(["Ana", "4075550001"]);
   });
 
+  it("does not let a formatted blank cell swallow the cell after it", async () => {
+    // A shaded or bordered column leaves `<c r="C2" s="1"/>` behind where
+    // nothing was typed. That used to read on into the next cell, so JM's "na"
+    // arrived as its shared-string index ("5") under DW, and JM's note was
+    // lost. Same for a plain number: the phone moved a column to the left.
+    const zip = new JSZip();
+    zip.file(
+      "xl/workbook.xml",
+      `<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Leads" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    );
+    zip.file(
+      "xl/_rels/workbook.xml.rels",
+      `<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+    );
+    const shared = ["Name", "Phone", "DW", "JM", "Ana", "na"];
+    zip.file(
+      "xl/sharedStrings.xml",
+      `<?xml version="1.0"?><sst>${shared.map((s) => `<si><t>${s}</t></si>`).join("")}</sst>`,
+    );
+    zip.file(
+      "xl/worksheets/sheet1.xml",
+      `<?xml version="1.0"?><worksheet><sheetData>` +
+        `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>` +
+        `<row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2" s="1"/><c r="C2" s="1"/><c r="D2" t="s"><v>5</v></c></row>` +
+        `<row r="3"><c r="A3" t="s"><v>4</v></c><c r="B3"><v>4075550001</v></c><c r="C3" s="1"/><c r="D3" t="s"><v>5</v></c></row>` +
+        `</sheetData></worksheet>`,
+    );
+    const bytes = await zip.generateAsync({ type: "uint8array" });
+
+    const { rows } = await parseXlsx(bytes);
+    expect(rows[1]).toEqual(["Ana", "", "", "na"]);
+    expect(rows[2]).toEqual(["Ana", "4075550001", "", "na"]);
+  });
+
   it("keeps the sheet narrow once a stray column is parsed", async () => {
     const bytes = await makeWorkbook([
       [{ value: "Phone", type: "inlineStr" }],

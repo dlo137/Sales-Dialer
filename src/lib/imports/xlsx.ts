@@ -163,7 +163,16 @@ type StringStream = {
 
 type StreamableFile = { internalStream(type: "string"): StringStream };
 
-const CELL_RE = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
+/**
+ * One <c> element, empty (`<c r="C2" s="1"/>`) or with a body.
+ *
+ * The attributes are matched lazily so an empty cell ends at its own `/>`.
+ * Greedy, `[^>]*` took the `/` as an attribute, missed the `/>`, and read on to
+ * the next cell's `</c>` — so a formatted blank cell swallowed its neighbour,
+ * whose shared-string index then showed up as the note: "61" instead of "na",
+ * under the wrong person's initials, with the real cell lost.
+ */
+const CELL_RE = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
 
 /** The cell values of one row, from the XML between <row ...> and </row>. */
 function parseCells(inner: string, shared: SharedStrings, formats: CellFormats): string[] {
