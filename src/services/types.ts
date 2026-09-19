@@ -41,6 +41,8 @@ export const LEAD_FILTERS = [
 export type LeadFilter = (typeof LEAD_FILTERS)[number];
 
 export const LEAD_SORTS = [
+  /** Estimated pickup chance, the order the dialer works in. */
+  "pickup",
   "created",
   "name",
   "company",
@@ -66,8 +68,9 @@ export type LeadQuery = {
 export const DEFAULT_LEAD_QUERY: LeadQuery = {
   search: "",
   filter: "all",
-  sort: "created",
-  direction: "asc",
+  // Best chance of a pickup first, so a list opens in the order it is dialed.
+  sort: "pickup",
+  direction: "desc",
   page: 1,
   pageSize: 50,
 };

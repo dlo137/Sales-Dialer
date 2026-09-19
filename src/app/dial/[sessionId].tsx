@@ -30,6 +30,7 @@ import {
 } from "@/components/ui";
 import { CallProgress } from "@/components/CallProgress";
 import { CoworkerNotes } from "@/components/CoworkerNotes";
+import { PriorityBreakdown } from "@/components/LeadPriority";
 import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { FollowUpModal } from "@/components/FollowUpModal";
 import { OUTCOME_LIST, TEMPERATURES, type Outcome, type Temperature } from "@/lib/dialing/outcomes";
@@ -101,6 +102,8 @@ export default function DialerScreen() {
   const [note, setNote] = useState("");
   const [countdown, setCountdown] = useState<number | null>(null);
   const [followUpOpen, setFollowUpOpen] = useState(false);
+  // Screen-level, so the breakdown stays open from lead to lead once asked for.
+  const [priorityOpen, setPriorityOpen] = useState(false);
   /**
    * Where the call is in its life.
    *
@@ -794,19 +797,45 @@ Twilio-named modules: ${
               </Body>
             </View>
 
-            {/* Why the queue picked this one out of everyone left, and what
-              * this lead's outcome currently stands at. Kept to two lines: the
-              * full working is on the lead's own screen, and the CALL button
-              * belongs where the thumb already expects it. */}
-            <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
-              {lead.priority.currentOutcome.label}
-              {lead.priority.currentOutcome.source === "comment"
-                ? " from the team notes"
-                : lead.priority.currentOutcome.source === "call"
-                  ? " from our call"
-                  : ""}
-            </Body>
-            <Body faint style={{ fontSize: 12 }}>{lead.priority.reason}</Body>
+            {/* The estimate is always in view; why the queue picked this one,
+              * and the working behind the number, fold away behind the arrow
+              * so the CALL button stays where the thumb already expects it. */}
+            <Pressable
+              onPress={() => setPriorityOpen((open) => !open)}
+              style={s.pickupRow}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: priorityOpen }}
+              accessibilityHint="Shows why this lead was picked"
+            >
+              <Body muted style={{ fontSize: 13, flex: 1 }}>
+                Estimated pickup chance
+              </Body>
+              <Body style={{ fontSize: 13, fontWeight: "700", ...type.tabular }}>
+                {/* An excluded lead scores 0 only because it is held out. */}
+                {lead.priority.excluded ? "—" : `${lead.priority.score}%`}
+              </Body>
+              <Ionicons
+                name={priorityOpen ? "chevron-up" : "chevron-down"}
+                size={16}
+                color={colors.textMuted}
+              />
+            </Pressable>
+
+            {priorityOpen ? (
+              <View style={s.pickupDetails}>
+                <Body faint style={{ fontSize: 12 }}>
+                  {lead.priority.currentOutcome.label}
+                  {lead.priority.currentOutcome.source === "comment"
+                    ? " from the team notes"
+                    : lead.priority.currentOutcome.source === "call"
+                      ? " from our call"
+                      : ""}
+                </Body>
+                <Body faint style={{ fontSize: 12 }}>{lead.priority.reason}</Body>
+                <PriorityBreakdown priority={lead.priority} />
+              </View>
+            ) : null}
 
             {/* Temperature — set mid-conversation, so one tap */}
             <View style={s.tempRow}>
@@ -1140,6 +1169,8 @@ const s = StyleSheet.create({
     ...type.tabular,
   },
   metaRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md, flexWrap: "wrap" },
+  pickupRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md },
+  pickupDetails: { gap: spacing.xs, marginTop: spacing.xs },
   tempRow: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.md },
   tempChip: {
     paddingHorizontal: spacing.md,

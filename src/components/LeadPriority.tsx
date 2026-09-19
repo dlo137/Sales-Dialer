@@ -60,9 +60,21 @@ export function PriorityPanel({
         {priority.reason}
       </Body>
 
+      {detailed ? <PriorityBreakdown priority={priority} /> : null}
+    </View>
+  );
+}
+
+/**
+ * The working behind the estimate: the overall rate, what this lead's group
+ * moves it by, and every comment read along the way.
+ */
+export function PriorityBreakdown({ priority }: { priority: LeadPriority }) {
+  return (
+    <>
       {/* The overall rate, then what this lead's group moves it by, in
         * percentage points — the lines add up to the estimate below. */}
-      {detailed && priority.factors.length > 0 ? (
+      {priority.factors.length > 0 ? (
         <View style={s.factors}>
           {priority.factors.map((factor, i) => (
             <View key={factor.label} style={s.factorRow}>
@@ -98,7 +110,7 @@ export function PriorityPanel({
 
       {/* Every comment read, so a note this app does not understand is visible
         * rather than silently counted as nothing. */}
-      {detailed && priority.signals.length > 0 ? (
+      {priority.signals.length > 0 ? (
         <View style={{ gap: 2 }}>
           <Body faint style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.4 }}>
             COMMENTS READ
@@ -112,7 +124,7 @@ export function PriorityPanel({
           ))}
         </View>
       ) : null}
-    </View>
+    </>
   );
 }
 

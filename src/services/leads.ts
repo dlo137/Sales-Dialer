@@ -1,11 +1,17 @@
-import { and, asc, desc, eq, isNotNull, like, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, like, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type Lead } from "@/db/schema";
-import { cityPredicate } from "@/lib/dialing/engine";
+import {
+  cityPredicate,
+  dialablePredicate,
+  HAS_EVIDENCE,
+  PLAIN,
+  RANKING_COLUMNS,
+} from "@/lib/dialing/engine";
 import { pickupModel } from "@/lib/dialing/history";
 import type { PickupModel } from "@/lib/dialing/model";
 import { DEFAULT_TEMPERATURE, TERMINAL_STATUS_SQL } from "@/lib/dialing/outcomes";
-import { scoreLead, type LeadPriority } from "@/lib/dialing/priority";
+import { rankLead, scoreLead, type LeadPriority } from "@/lib/dialing/priority";
 import { formatPhoneForDisplay, parsePhone, phoneSearchKey } from "@/lib/phone";
 import type { LeadFieldsInput, LeadQuery } from "@/services/types";
 import { getSettings } from "./settings";
@@ -130,6 +136,90 @@ function orderBy(sort: LeadQuery["sort"], direction: LeadQuery["direction"]) {
   }
 }
 
+/** A lead's place in the list, before the lead itself is fetched. */
+type ListPlace = {
+  id: number;
+  /** The dialer will never call this lead, so it sorts below everyone it will. */
+  closed: boolean;
+  rate: number;
+  attemptCount: number;
+  readyAt: number;
+};
+
+/**
+ * One page of leads, best chance of a pickup first.
+ *
+ * The estimate is the one the dialer's queue orders on (../lib/dialing/engine),
+ * and it cannot be computed in SQL — it reads the comments — so the ranking
+ * columns come back, are ranked here, and only the page's own leads are then
+ * fetched whole.
+ *
+ * Leads the dialer will never call go below every lead it will: DNC, closed
+ * out, out of attempts, no usable number, suppressed, or closed by a
+ * teammate's note. Ties break as they do in the queue: fewer attempts, then
+ * the retry that came due first, then import order.
+ *
+ * Attempt passes are not the outer key here, as they are in the queue. The
+ * list answers "who is likeliest to pick up", so a lead on its second attempt
+ * with the better chance sits above a first-attempt lead with a worse one,
+ * even though the dialer finishes the first pass before starting the second.
+ */
+function pickupPage(where: SQL | undefined, query: LeadQuery, maxAttempts: number, model: PickupModel): Lead[] {
+  const db = getDb();
+  const columns = {
+    ...RANKING_COLUMNS,
+    closed: sql<number>`CASE WHEN ${dialablePredicate(maxAttempts)} THEN 0 ELSE 1 END`,
+  };
+  const offset = (query.page - 1) * query.pageSize;
+  const direction = query.direction === "asc" ? -1 : 1;
+
+  // Leads with no comment and no call of ours all share one estimate, so SQL
+  // already has them in final order on the tie-breaks alone, and no more of
+  // them can reach this page than the page reaches. Only the rest are read in
+  // full — the same bounded read the queue makes.
+  const commented = db.select(columns).from(leads).where(and(where, HAS_EVIDENCE)).all();
+  const plain = db
+    .select(columns)
+    .from(leads)
+    .where(and(where, PLAIN))
+    .orderBy(
+      asc(columns.closed),
+      asc(leads.attemptCount),
+      asc(sql`COALESCE(${leads.nextAttemptAt}, 0)`),
+      asc(leads.id),
+    )
+    .limit(offset + query.pageSize)
+    .all();
+
+  const places: ListPlace[] = [...commented, ...plain].map((row) => {
+    const { rate, excluded } = rankLead(row, model);
+    return {
+      id: row.id,
+      closed: row.closed === 1 || excluded !== null,
+      rate,
+      attemptCount: row.attemptCount,
+      readyAt: row.nextAttemptAt ?? 0,
+    };
+  });
+
+  places.sort((a, b) => {
+    if (a.closed !== b.closed) return a.closed ? 1 : -1;
+    if (a.rate !== b.rate) return direction * (b.rate - a.rate);
+    if (a.attemptCount !== b.attemptCount) return a.attemptCount - b.attemptCount;
+    if (a.readyAt !== b.readyAt) return a.readyAt - b.readyAt;
+    return a.id - b.id;
+  });
+
+  const ids = places.slice(offset, offset + query.pageSize).map((place) => place.id);
+  if (ids.length === 0) return [];
+
+  const byId = new Map(
+    db.select().from(leads).where(inArray(leads.id, ids)).all().map((lead) => [lead.id, lead]),
+  );
+  // A lead deleted between the two reads simply is not on the page.
+  return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
 export type LeadPage = {
   rows: LeadRow[];
   total: number;
@@ -141,6 +231,7 @@ export type LeadPage = {
 export function queryLeads(listId: number, query: LeadQuery): LeadPage {
   const db = getDb();
   const { maxAttempts } = getSettings();
+  const model = pickupModel();
 
   const where = and(
     eq(leads.listId, listId),
@@ -153,16 +244,18 @@ export function queryLeads(listId: number, query: LeadQuery): LeadPage {
   const total =
     db.select({ count: sql<number>`count(*)` }).from(leads).where(where).get()?.count ?? 0;
 
-  const rows = db
-    .select()
-    .from(leads)
-    .where(where)
-    .orderBy(...orderBy(query.sort, query.direction))
-    .limit(query.pageSize)
-    .offset((query.page - 1) * query.pageSize)
-    .all();
+  const rows =
+    query.sort === "pickup"
+      ? pickupPage(where, query, maxAttempts, model)
+      : db
+          .select()
+          .from(leads)
+          .where(where)
+          .orderBy(...orderBy(query.sort, query.direction))
+          .limit(query.pageSize)
+          .offset((query.page - 1) * query.pageSize)
+          .all();
 
-  const model = pickupModel();
   return {
     rows: rows.map((row) => decorate(row, model)),
     total,

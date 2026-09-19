@@ -21,6 +21,7 @@ import {
 import { CityFilterModal } from "@/components/CityFilterModal";
 import { formatRelative, pluralize } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
+import type { PriorityTier } from "@/lib/dialing/priority";
 import { parseCoworkerNotes } from "@/lib/imports/coworkers";
 import { citiesForList, queryLeads, type LeadRow } from "@/services/leads";
 import { deleteList, duplicateList, getListWithStats, updateList } from "@/services/lists";
@@ -28,7 +29,17 @@ import { exportCallHistoryCsv, exportFilename, exportListToCsv } from "@/service
 import { moveToNextLead, startOrResumeSession } from "@/services/sessions";
 import { getSettings } from "@/services/settings";
 import { DEFAULT_LEAD_QUERY, FILTER_LABELS, LEAD_FILTERS, type LeadFilter } from "@/services/types";
-import { colors, radius, spacing, type } from "@/theme";
+import { colors, priorityColor, radius, spacing, type } from "@/theme";
+
+/**
+ * Rows the estimate puts first, tinted in their tier's colour: green for the
+ * best chance of a pickup, blue for the next. Only these two, so a coloured
+ * row always means "call this one soon" rather than just "has a tier".
+ */
+const ROW_TINT: Partial<Record<PriorityTier, { bg: string; edge: string }>> = {
+  highest: { bg: priorityColor.highest.bg, edge: priorityColor.highest.fg },
+  high: { bg: priorityColor.high.bg, edge: priorityColor.high.fg },
+};
 
 /**
  * Every note on a lead, on one line.
@@ -337,11 +348,16 @@ export default function ListScreen() {
         }
         renderItem={({ item: lead }) => {
           const notes = noteLine(lead);
+          const tint = ROW_TINT[lead.priority.tier];
 
           return (
           <Pressable
             onPress={() => router.push(`/lead/${lead.id}`)}
-            style={({ pressed }) => [s.leadRow, pressed && { backgroundColor: colors.surfaceMuted }]}
+            style={({ pressed }) => [
+              s.leadRow,
+              tint && { backgroundColor: tint.bg, borderLeftColor: tint.edge },
+              pressed && { backgroundColor: colors.surfaceMuted },
+            ]}
           >
             <View style={{ flex: 1 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -416,6 +432,10 @@ const s = StyleSheet.create({
     gap: spacing.md,
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
+    // On every row, transparent unless tinted, so a tinted row's text lines
+    // up with its neighbours'.
+    borderLeftWidth: 3,
+    borderLeftColor: "transparent",
   },
   pager: {
     flexDirection: "row",

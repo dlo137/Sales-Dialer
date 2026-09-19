@@ -58,6 +58,29 @@ export function cityPredicate(cities?: string[] | null): SQL | undefined {
 }
 
 /**
+ * WHERE clause for "the dialer will call this lead, now or on a later retry".
+ *
+ * Everything about the lead itself, and nothing about the moment: a lead
+ * waiting out its retry delay still passes. The list screen sorts on this, so
+ * a lead the dialer will never reach cannot sit above one it will.
+ */
+export function dialablePredicate(maxAttempts: number): SQL {
+  const suppressed = getDb()
+    .select({ phone: suppressionList.phoneNumber })
+    .from(suppressionList);
+
+  return and(
+    eq(leads.isArchived, false),
+    eq(leads.isDnc, false),
+    // A lead with no normalizable number can never be dialed.
+    sql`${leads.phonePrimary} IS NOT NULL AND ${leads.phonePrimary} <> ''`,
+    notInArray(leads.status, TERMINAL_STATUSES as unknown as string[]),
+    sql`${leads.attemptCount} < ${maxAttempts}`,
+    notInArray(leads.phonePrimary, suppressed),
+  )!;
+}
+
+/**
  * WHERE clause for "this lead may be auto-dialed right now".
  *
  * Kept as a single composable predicate so the queue query, the remaining
@@ -69,20 +92,10 @@ function eligibilityPredicate(
   nowSeconds: number,
   cities?: string[] | null,
 ): SQL {
-  const suppressed = getDb()
-    .select({ phone: suppressionList.phoneNumber })
-    .from(suppressionList);
-
   return and(
     eq(leads.listId, listId),
-    eq(leads.isArchived, false),
-    eq(leads.isDnc, false),
-    // A lead with no normalizable number can never be dialed.
-    sql`${leads.phonePrimary} IS NOT NULL AND ${leads.phonePrimary} <> ''`,
-    notInArray(leads.status, TERMINAL_STATUSES as unknown as string[]),
-    sql`${leads.attemptCount} < ${maxAttempts}`,
+    dialablePredicate(maxAttempts),
     or(isNull(leads.nextAttemptAt), sql`${leads.nextAttemptAt} <= ${nowSeconds}`),
-    notInArray(leads.phonePrimary, suppressed),
     cityPredicate(cities),
   )!;
 }
@@ -134,7 +147,7 @@ function queueOrder(shuffleSeed: number | null) {
 }
 
 /** Just enough of a lead to put it through the comment gate and rank it. */
-const RANKING_COLUMNS = {
+export const RANKING_COLUMNS = {
   id: leads.id,
   notes: leads.notes,
   coworkerNotes: leads.coworkerNotes,
@@ -163,8 +176,8 @@ const NO_COMMENTS = sql`(COALESCE(${leads.notes}, '') = '' AND COALESCE(${leads.
  * later pass the dialer could offer a lead whose last call hit voicemail ahead
  * of one that was busy only because its id was lower.
  */
-const PLAIN = sql`(${NO_COMMENTS} AND ${leads.lastOutcome} IS NULL)`;
-const HAS_EVIDENCE = sql`(${HAS_COMMENTS} OR ${leads.lastOutcome} IS NOT NULL)`;
+export const PLAIN = sql`(${NO_COMMENTS} AND ${leads.lastOutcome} IS NULL)`;
+export const HAS_EVIDENCE = sql`(${HAS_COMMENTS} OR ${leads.lastOutcome} IS NOT NULL)`;
 
 export type RankedLead = { lead: Lead; priority: LeadPriority };
 
