@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, like, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db";
-import { callAttempts, leadNotes, leads, type Lead } from "@/db/schema";
+import { callAttempts, leadLists, leadNotes, leads, type Lead } from "@/db/schema";
 import {
   cityPredicate,
   dialablePredicate,
@@ -8,6 +8,7 @@ import {
   PLAIN,
   RANKING_COLUMNS,
 } from "@/lib/dialing/engine";
+import { bucketForLead, type LeadBucket } from "@/lib/dialing/buckets";
 import { pickupModel } from "@/lib/dialing/history";
 import type { PickupModel } from "@/lib/dialing/model";
 import { DEFAULT_TEMPERATURE, TERMINAL_STATUS_SQL } from "@/lib/dialing/outcomes";
@@ -82,6 +83,13 @@ function searchPredicate(term: string): SQL | undefined {
   return or(...clauses);
 }
 
+/** Unix seconds at the end of today, local time. "Due today" means before this. */
+export function endOfToday(): number {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  return Math.floor(start.getTime() / 1000) + 24 * 60 * 60;
+}
+
 function filterPredicate(filter: LeadQuery["filter"], maxAttempts: number): SQL | undefined {
   switch (filter) {
     case "uncalled":
@@ -104,6 +112,8 @@ function filterPredicate(filter: LeadQuery["filter"], maxAttempts: number): SQL 
       return eq(leads.temperature, "cold");
     case "follow_up":
       return or(eq(leads.status, "follow_up"), isNotNull(leads.followUpAt));
+    case "due_today":
+      return and(isNotNull(leads.followUpAt), sql`${leads.followUpAt} < ${endOfToday()}`);
     case "completed":
       return sql`${leads.status} IN ${sql.raw(TERMINAL_STATUS_SQL)}`;
     case "dnc":
@@ -228,6 +238,46 @@ export type LeadPage = {
   totalPages: number;
 };
 
+/**
+ * What the outcome buckets need to know about every live lead, in one list or
+ * all of them. Buckets read the sheet's comments, which SQL can't interpret,
+ * so they are worked out here rather than in a WHERE clause.
+ */
+/**
+ * Leads that belong to a list the app still shows. "Every list" on the home
+ * screen leaves archived lists out, so its counts must too, or the circles
+ * disagree with the list totals beside them.
+ */
+export function inLiveList(): SQL {
+  return inArray(
+    leads.listId,
+    getDb().select({ id: leadLists.id }).from(leadLists).where(eq(leadLists.isArchived, false)),
+  );
+}
+
+export function bucketRows(listId: number | null) {
+  return getDb()
+    .select({
+      id: leads.id,
+      status: leads.status,
+      isDnc: leads.isDnc,
+      lastOutcome: leads.lastOutcome,
+      followUpAt: leads.followUpAt,
+      notes: leads.notes,
+      coworkerNotes: leads.coworkerNotes,
+      attemptCount: leads.attemptCount,
+    })
+    .from(leads)
+    .where(and(eq(leads.isArchived, false), listId === null ? inLiveList() : eq(leads.listId, listId)))
+    .all();
+}
+
+export function leadIdsInBucket(listId: number, bucket: LeadBucket): number[] {
+  return bucketRows(listId)
+    .filter((lead) => bucketForLead(lead) === bucket)
+    .map((lead) => lead.id);
+}
+
 export function queryLeads(listId: number, query: LeadQuery): LeadPage {
   const db = getDb();
   const { maxAttempts } = getSettings();
@@ -238,6 +288,7 @@ export function queryLeads(listId: number, query: LeadQuery): LeadPage {
     eq(leads.isArchived, false),
     searchPredicate(query.search ?? ""),
     filterPredicate(query.filter, maxAttempts),
+    query.bucket ? inArray(leads.id, leadIdsInBucket(listId, query.bucket)) : undefined,
     cityPredicate(query.cities),
   );
 

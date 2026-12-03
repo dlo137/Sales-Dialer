@@ -1,7 +1,9 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, dialingSessions, leadLists, leads } from "@/db/schema";
+import { bucketForLead, isDialSignal, LEAD_BUCKETS, leadSignals, type LeadBucket } from "@/lib/dialing/buckets";
 import { TERMINAL_STATUS_SQL } from "@/lib/dialing/outcomes";
+import { bucketRows, endOfToday, inLiveList } from "./leads";
 import { getSettings } from "./settings";
 
 export type ListWithStats = {
@@ -14,9 +16,18 @@ export type ListWithStats = {
   createdAt: number;
   updatedAt: number;
   totalLeads: number;
+  /**
+   * Leads still eligible to dial, retries included. Decides whether a list is
+   * finished; not what the screens show as "left".
+   */
   remaining: number;
+  /** Leads called at least once: the Completed circle. */
   contacted: number;
+  /** Leads never called: the Total leads circle, and every "left to call" on screen. */
+  uncalled: number;
   completionPct: number;
+  /** Share of leads called at least once, 0-100: the progress bars. */
+  calledPct: number;
 };
 
 /**
@@ -59,6 +70,7 @@ export function listsWithStats(includeArchived = false): ListWithStats[] {
     const stats = byList.get(list.id);
     const totalLeads = stats?.totalLeads ?? 0;
     const remaining = stats?.remaining ?? 0;
+    const contacted = stats?.contacted ?? 0;
 
     return {
       id: list.id,
@@ -71,7 +83,9 @@ export function listsWithStats(includeArchived = false): ListWithStats[] {
       updatedAt: list.updatedAt,
       totalLeads,
       remaining,
-      contacted: stats?.contacted ?? 0,
+      contacted,
+      uncalled: totalLeads - contacted,
+      calledPct: totalLeads === 0 ? 0 : Math.round((contacted / totalLeads) * 100),
       completionPct:
         totalLeads === 0 ? 0 : Math.round(((totalLeads - remaining) / totalLeads) * 100),
     };
@@ -253,6 +267,116 @@ export function dashboardStats() {
       .get()?.count ?? 0;
 
   return { totalLists, totalLeads, callsToday, reachedToday, followUps, remaining };
+}
+
+export type OutcomeBreakdown = {
+  /** Calls recorded for these leads: this app's attempts plus the dials written on the sheet. */
+  totalCalls: number;
+  /** This app's own call attempts, all time. */
+  appCalls: number;
+  /** This app's call attempts placed since midnight, with or without an outcome. */
+  callsToday: number;
+  /** Dials the uploaded sheet records: one per readable comment, notes and colleague columns. */
+  sheetCalls: number;
+  /** Leads per bucket, each lead counted once (see lib/dialing/buckets.ts). */
+  buckets: Record<LeadBucket, number>;
+  /** Scheduled follow-ups due by the end of today, overdue ones included. */
+  callbacksDue: number;
+  /** Leads this app has not called yet. Drops by one as each new lead is called. */
+  uncalled: number;
+  /** Leads this app has called at least once: the "called" filter. */
+  called: number;
+  /** Leads currently held back as skipped in open dialing sessions. */
+  skipped: number;
+};
+
+/**
+ * Where the leads of one list (or every list when null) stand.
+ *
+ * Reads the list as a whole, not just today, so a sheet straight off the
+ * import shows what the team already recorded on it.
+ */
+export function listOutcomeBreakdown(listId: number | null): OutcomeBreakdown {
+  const db = getDb();
+  // The same cut-off as the "due_today" filter the Callbacks bubble opens.
+  const endOfDay = endOfToday();
+
+  const buckets = Object.fromEntries(LEAD_BUCKETS.map((bucket) => [bucket, 0])) as Record<LeadBucket, number>;
+  let callbacksDue = 0;
+  let sheetCalls = 0;
+  let called = 0;
+  let uncalled = 0;
+
+  for (const lead of bucketRows(listId)) {
+    const bucket = bucketForLead(lead);
+    if (bucket) buckets[bucket] += 1;
+    if (lead.followUpAt !== null && lead.followUpAt < endOfDay) callbacksDue += 1;
+    if (lead.attemptCount > 0) called += 1;
+    else uncalled += 1;
+    sheetCalls += leadSignals(lead).filter((signal) => isDialSignal(signal.kind)).length;
+  }
+
+  const appCalls =
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(callAttempts)
+      .innerJoin(leads, eq(callAttempts.leadId, leads.id))
+      .where(
+        and(eq(leads.isArchived, false), listId === null ? inLiveList() : eq(callAttempts.listId, listId)),
+      )
+      .get()?.count ?? 0;
+
+  // Since midnight, so the home screen moves with every call made today.
+  const startOfDay = endOfDay - 24 * 60 * 60;
+  const callsToday =
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(callAttempts)
+      .innerJoin(leads, eq(callAttempts.leadId, leads.id))
+      .where(
+        and(
+          eq(leads.isArchived, false),
+          listId === null ? inLiveList() : eq(callAttempts.listId, listId),
+          sql`${callAttempts.createdAt} >= ${startOfDay}`,
+        ),
+      )
+      .get()?.count ?? 0;
+
+  // Skips are stored per session as a set of lead ids with no time of their
+  // own, and the set empties when a pass wraps round. So this is what open
+  // sessions are holding back right now, not every skip ever pressed.
+  const sessions = db
+    .select({ skippedLeadIds: dialingSessions.skippedLeadIds })
+    .from(dialingSessions)
+    .where(
+      and(
+        sql`${dialingSessions.status} != 'ended'`,
+        listId === null ? undefined : eq(dialingSessions.listId, listId),
+      ),
+    )
+    .all();
+
+  let skipped = 0;
+  for (const session of sessions) {
+    try {
+      const ids = session.skippedLeadIds ? JSON.parse(session.skippedLeadIds) : [];
+      if (Array.isArray(ids)) skipped += ids.length;
+    } catch {
+      // A malformed set is treated as empty, as sessionSkipped does.
+    }
+  }
+
+  return {
+    totalCalls: appCalls + sheetCalls,
+    appCalls,
+    callsToday,
+    sheetCalls,
+    buckets,
+    callbacksDue,
+    uncalled,
+    called,
+    skipped,
+  };
 }
 
 /** Upcoming follow-ups for the dashboard, soonest first. */

@@ -1,10 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, View } from "react-native";
+import type { ReactNode } from "react";
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { RingbackPicker } from "@/components/RingbackPicker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Body, Button, Card, Divider, Input, Label, SectionHeader } from "@/components/ui";
+import { Pill } from "@/components/Pill";
+import { GlowCard, Input } from "@/components/ui";
 import { formatDate } from "@/lib/format";
 import { formatPhoneForDisplay } from "@/lib/phone";
 import { useQuery } from "@/lib/use-query";
@@ -13,7 +15,7 @@ import { switchRingback, type RingbackSound } from "@/lib/calling/ringtone";
 import { getApiKey, setApiKey } from "@/services/ocr";
 import { getSettings, updateSettings, type AppSettings } from "@/services/settings";
 import { listSuppressed, suppressPhone, unsuppressPhone } from "@/services/suppression";
-import { colors, radius, spacing, type } from "@/theme";
+import { colors, spacing, type } from "@/theme";
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
@@ -81,11 +83,11 @@ export default function SettingsScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
-      {/* Dialing */}
-      <Card style={{ padding: spacing.md }}>
-        <SectionHeader>Dialing</SectionHeader>
-
+    <ScrollView
+      contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Section title="DIALING">
         <Stepper
           label="Maximum attempts"
           hint="A lead is never dialed again beyond this. Answering stops the cycle immediately."
@@ -95,69 +97,41 @@ export default function SettingsScreen() {
           warn={settings.maxAttempts > 2 ? "Above the recommended limit of 2." : undefined}
         />
 
-        <Divider style={{ marginVertical: spacing.md }} />
+        <Rule />
 
-        <Label>Place calls with</Label>
-        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-          {(
-            [
-              ["app", "This app"],
-              ["phone", "Phone dialer"],
-            ] as const
-          ).map(([choice, label]) => (
-            <Pressable
-              key={choice}
-              onPress={() => set("dialWith", choice)}
-              style={[s.chip, settings.dialWith === choice && s.chipActive]}
-            >
-              <Body
-                style={{
-                  fontSize: 13,
-                  fontWeight: "600",
-                  color: settings.dialWith === choice ? colors.onPrimary : colors.textMuted,
-                }}
-              >
-                {label}
-              </Body>
-            </Pressable>
-          ))}
-        </View>
-        <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
+        <Text style={s.rowLabel}>Place calls with</Text>
+        <Segmented
+          value={settings.dialWith}
+          options={[
+            ["app", "This app"],
+            ["phone", "Phone dialer"],
+          ]}
+          onChange={(choice) => set("dialWith", choice)}
+        />
+        <Text style={s.hint}>
           {settings.dialWith === "phone"
             ? "Working a list opens each number in the phone's own dialer. The call leaves the app, so ringing, answering and hanging up cannot be followed — the attempt is still counted, and you record the outcome when you come back."
             : "Calls run inside the app, which is what lets it follow ringing, answering and hanging up, and record the outcome as it happens."}
-          {settings.dialWith === "app" && !callProvider.inApp
-            ? ` ${callProvider.reason}`
-            : ""}
-        </Body>
+          {settings.dialWith === "app" && !callProvider.inApp ? ` ${callProvider.reason}` : ""}
+        </Text>
 
-        <Divider style={{ marginVertical: spacing.md }} />
+        <Rule />
 
-        <Label>Dialing mode</Label>
-        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-          {(["manual", "continuous", "fast"] as const).map((mode) => (
-            <Pressable
-              key={mode}
-              onPress={() => set("dialingMode", mode)}
-              style={[s.chip, settings.dialingMode === mode && s.chipActive]}
-            >
-              <Body
-                style={{
-                  fontSize: 13,
-                  fontWeight: "600",
-                  color: settings.dialingMode === mode ? colors.onPrimary : colors.textMuted,
-                }}
-              >
-                {mode[0].toUpperCase() + mode.slice(1)}
-              </Body>
-            </Pressable>
-          ))}
-        </View>
-        <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
-          Manual waits for you to tap CALL. Continuous and Fast count down and dial automatically.
-        </Body>
+        <Text style={s.rowLabel}>Dialing mode</Text>
+        <Segmented
+          value={settings.dialingMode}
+          options={[
+            ["manual", "Manual"],
+            ["continuous", "Continuous"],
+            ["fast", "Fast"],
+          ]}
+          onChange={(mode) => set("dialingMode", mode)}
+        />
+        <Text style={s.hint}>
+          Manual waits for you to tap Call. Continuous and Fast count down and dial automatically.
+        </Text>
 
-        <Divider style={{ marginVertical: spacing.md }} />
+        <Rule />
 
         <Stepper
           label="Delay between calls"
@@ -166,6 +140,7 @@ export default function SettingsScreen() {
           onDecrement={() => bumpNumber("betweenCallDelay", -1, 0, 300)}
           onIncrement={() => bumpNumber("betweenCallDelay", 1, 0, 300)}
         />
+        <View style={{ height: spacing.md }} />
         <Stepper
           label="Fast mode delay"
           suffix="s"
@@ -174,13 +149,13 @@ export default function SettingsScreen() {
           onIncrement={() => bumpNumber("fastModeDelay", 1, 0, 60)}
         />
 
-        <Divider style={{ marginVertical: spacing.md }} />
+        <Rule />
 
-        <Label>While the phone rings</Label>
+        <Text style={s.rowLabel}>While the phone rings</Text>
         <View style={{ flexDirection: "row", marginTop: spacing.sm }}>
-          <RingbackPicker value={settings.ringbackSound} onChange={setRingback} />
+          <RingbackPicker value={settings.ringbackSound} onChange={setRingback} style={s.picker} />
         </View>
-        <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
+        <Text style={s.hint}>
           What you hear waiting for someone to pick up. The rap playlist runs one track into the
           next and starts over at the end. Only you hear it — it is never sent down the call.
           {callProvider.inApp
@@ -188,48 +163,53 @@ export default function SettingsScreen() {
             : settings.dialWith === "phone"
               ? " Calls are set to go out through the phone's dialer, which plays its own ringing, so nothing chosen here will sound."
               : " This build hands calls to the phone app, which plays its own ringing, so nothing here will sound until in-app calling is available."}
-        </Body>
+        </Text>
+      </Section>
 
-        <Divider style={{ marginVertical: spacing.md }} />
-
+      <Section title="BEHAVIOR">
         <Toggle
           label="Shuffle mode"
-          hint="Randomize the order of equally-ranked leads within each attempt pass"
+          hint="Randomize the order of equally-ranked leads within each attempt pass."
           value={settings.shuffleEnabled}
           onChange={(v) => set("shuffleEnabled", v)}
         />
+        <Rule />
         <Toggle
           label="Explore uncertain leads"
-          hint="Now and then, call a group of leads the pickup estimate is still unsure about, in proportion to the chance it is really the better bet, so the ranking keeps learning from your calls. Off ranks strictly on the current estimate."
+          hint="Now and then, call a group of leads the pickup estimate is still unsure about, so the ranking keeps learning from your calls. Off ranks strictly on the current estimate."
           value={settings.explorationEnabled}
           onChange={(v) => set("explorationEnabled", v)}
         />
+        <Rule />
         <Toggle
           label="Haptics"
-          hint="Vibrate on call actions"
+          hint="Vibrate on call actions."
           value={settings.hapticsEnabled}
           onChange={(v) => set("hapticsEnabled", v)}
         />
+        <Rule />
         <Toggle
           label="Call diagnostics"
           hint="Show the step-by-step log of a call, with timings. Steps are always recorded, so this can be switched on after a call has already failed."
           value={settings.callDiagnostics}
           onChange={(v) => set("callDiagnostics", v)}
         />
-      </Card>
+      </Section>
 
       {/* The last attempt, readable here as well as on the dialer. It is
         * written through to the database step by step, so a call that hung or
         * crashed the app still has its log after a restart. */}
-      {settings.callDiagnostics ? <CallDiagnosticsPanel /> : null}
+      {settings.callDiagnostics ? (
+        <View style={{ marginTop: spacing.md }}>
+          <CallDiagnosticsPanel />
+        </View>
+      ) : null}
 
-      {/* Phone region */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <SectionHeader>Phone numbers</SectionHeader>
-        <Label>Default region</Label>
-        <Body faint style={{ fontSize: 12, marginTop: 2 }}>
+      <Section title="PHONE NUMBERS">
+        <Text style={s.rowLabel}>Default region</Text>
+        <Text style={[s.hint, { marginTop: 2 }]}>
           Used when an imported number has no country code. Two-letter code, e.g. US, GB, CA.
-        </Body>
+        </Text>
         <Input
           value={settings.phoneRegion}
           onChangeText={(v) => {
@@ -238,47 +218,43 @@ export default function SettingsScreen() {
           }}
           autoCapitalize="characters"
           maxLength={2}
-          style={{ marginTop: spacing.sm, width: 90, ...type.tabular }}
+          style={[s.input, { marginTop: spacing.md, width: 90, textAlign: "center", ...type.tabular }]}
         />
-      </Card>
+      </Section>
 
-      {/* Calling */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <SectionHeader>Calling</SectionHeader>
+      <Section title="CALLING">
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: spacing.sm }}>
-          <Ionicons name="call" size={16} color={colors.success} />
-          <Body muted style={{ fontSize: 13, flex: 1 }}>
+          <Ionicons name="call-outline" size={18} color={colors.bubbleAccent} style={{ marginTop: 1 }} />
+          <Text style={[s.body, { flex: 1 }]}>
             Calls go through your phone&apos;s own dialer — your number, your minutes, no account
             needed. Record the result when you come back and the two-attempt rule takes over.
-          </Body>
+          </Text>
         </View>
-      </Card>
+      </Section>
 
-      {/* Image import */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <SectionHeader>Picture import</SectionHeader>
-        <Body muted style={{ fontSize: 13 }}>
+      <Section title="PICTURE IMPORT">
+        <Text style={s.body}>
           {keySaved
             ? "A key is saved on this device. You can photograph a lead sheet and it will be read into an editable preview."
             : "Optional. Add a Claude API key to read leads from photos and screenshots. Spreadsheet import works without one."}
-        </Body>
+        </Text>
 
         <Input
           value={apiKey}
           onChangeText={setKeyValue}
           placeholder={keySaved ? "Enter a new key to replace it" : "sk-ant-…"}
+          placeholderTextColor={colors.textFaint}
           secureTextEntry
           autoCapitalize="none"
           autoCorrect={false}
-          style={{ marginTop: spacing.md }}
+          style={[s.input, { marginTop: spacing.md }]}
         />
-        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-          <Button label="Save key" onPress={() => void saveKey()} disabled={!apiKey.trim()} size="sm" />
+        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.md }}>
+          <Pill label="Save key" icon="key-outline" tone="accent" onPress={() => void saveKey()} disabled={!apiKey.trim()} />
           {keySaved ? (
-            <Button
+            <Pill
               label="Remove"
-              variant="ghost"
-              size="sm"
+              tone="danger"
               onPress={() => {
                 setKeyValue("");
                 void setApiKey("").then(() => setKeySaved(false));
@@ -286,47 +262,49 @@ export default function SettingsScreen() {
             />
           ) : null}
         </View>
-        <Body faint style={{ fontSize: 11, marginTop: spacing.sm }}>
+        <Text style={[s.hint, { fontSize: 11 }]}>
           Stored in this device&apos;s secure keychain — never bundled into the app.
-        </Body>
-      </Card>
+        </Text>
+      </Section>
 
-      {/* Suppression */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <SectionHeader>Do Not Call list</SectionHeader>
-        <Body muted style={{ fontSize: 13 }}>
-          These numbers are never dialed, and stay blocked through future imports.
-        </Body>
+      <Section title="DO NOT CALL LIST">
+        <Text style={s.body}>These numbers are never dialed, and stay blocked through future imports.</Text>
 
-        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.md }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md }}>
           <Input
             value={newNumber}
             onChangeText={setNewNumber}
             placeholder="(407) 555-1212"
+            placeholderTextColor={colors.textFaint}
             keyboardType="phone-pad"
-            style={{ flex: 1 }}
+            style={[s.input, { flex: 1 }]}
           />
-          <Button label="Block" icon="ban" variant="secondary" onPress={block} disabled={!newNumber.trim()} />
+          <Pill
+            label="Block"
+            icon="ban"
+            tone="danger"
+            onPress={block}
+            disabled={!newNumber.trim()}
+            style={{ height: 44, borderRadius: 22 }}
+          />
         </View>
 
         {suppressed.length === 0 ? (
-          <Body faint style={{ fontSize: 12, marginTop: spacing.md }}>
-            No suppressed numbers.
-          </Body>
+          <Text style={[s.hint, { marginTop: spacing.md }]}>No blocked numbers yet.</Text>
         ) : (
           <View style={{ marginTop: spacing.md }}>
             {suppressed.map((entry) => (
               <View key={entry.id} style={s.suppressedRow}>
                 <View style={{ flex: 1 }}>
-                  <Body style={{ fontSize: 14, ...type.tabular }}>
-                    {formatPhoneForDisplay(entry.phoneNumber)}
-                  </Body>
-                  <Body faint style={{ fontSize: 11 }}>
+                  <Text style={s.suppressedNumber}>{formatPhoneForDisplay(entry.phoneNumber)}</Text>
+                  <Text style={[s.hint, { marginTop: 2, fontSize: 11 }]}>
                     {entry.reason ?? "Blocked"} · {formatDate(entry.createdAt)}
-                  </Body>
+                  </Text>
                 </View>
                 <Pressable
                   hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Unblock ${formatPhoneForDisplay(entry.phoneNumber)}`}
                   onPress={() =>
                     Alert.alert(
                       "Unblock this number?",
@@ -344,18 +322,67 @@ export default function SettingsScreen() {
                     )
                   }
                 >
-                  <Ionicons name="close-circle" size={19} color={colors.textFaint} />
+                  <Ionicons name="close-circle" size={20} color={colors.hudMuted} />
                 </Pressable>
               </View>
             ))}
           </View>
         )}
-      </Card>
+      </Section>
 
-      <Body faint style={{ fontSize: 11, textAlign: "center", marginTop: spacing.xl }}>
-        All data lives on this phone. Nothing is uploaded.
-      </Body>
+      <View style={s.footer}>
+        <Ionicons name="lock-closed-outline" size={13} color={colors.hudMuted} />
+        <Text style={s.footerText}>All data lives on this phone. Nothing is uploaded.</Text>
+      </View>
     </ScrollView>
+  );
+}
+
+/** A caps label over a glowing card, the way Follow-Ups groups its list. */
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <View style={s.section}>
+      <Text style={s.sectionLabel} accessibilityRole="header">
+        {title}
+      </Text>
+      <GlowCard contentStyle={s.card}>{children}</GlowCard>
+    </View>
+  );
+}
+
+function Rule() {
+  return <View style={s.rule} />;
+}
+
+/** One choice out of a few, as equal-width pills; the chosen one lit cyan. */
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: readonly (readonly [T, string])[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <View style={s.segmented} accessibilityRole="radiogroup">
+      {options.map(([choice, label]) => {
+        const active = value === choice;
+        return (
+          <Pressable
+            key={choice}
+            onPress={() => onChange(choice)}
+            style={[s.segment, active && s.segmentActive]}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: active }}
+          >
+            <Text style={[s.segmentText, active && { color: colors.bubbleAccent }]} numberOfLines={1}>
+              {label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
@@ -377,30 +404,34 @@ function Stepper({
   onDecrement: () => void;
 }) {
   return (
-    <View style={{ marginTop: spacing.sm }}>
-      <View style={{ flexDirection: "row", alignItems: "center" }}>
-        <Body style={{ flex: 1, fontSize: 14 }}>{label}</Body>
-        <View style={s.stepper}>
-          <Pressable onPress={onDecrement} hitSlop={8} style={s.stepperButton}>
-            <Ionicons name="remove" size={17} color={colors.text} />
-          </Pressable>
-          <Body style={{ minWidth: 42, textAlign: "center", fontWeight: "700", ...type.tabular }}>
-            {value}
-            {suffix ?? ""}
-          </Body>
-          <Pressable onPress={onIncrement} hitSlop={8} style={s.stepperButton}>
-            <Ionicons name="add" size={17} color={colors.text} />
-          </Pressable>
-        </View>
+    <View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
+        <Text style={[s.rowLabel, { flex: 1, marginTop: 0 }]}>{label}</Text>
+        <Pressable
+          onPress={onDecrement}
+          hitSlop={8}
+          style={({ pressed }) => [s.stepButton, pressed && { opacity: 0.6 }]}
+          accessibilityRole="button"
+          accessibilityLabel={`Decrease ${label.toLowerCase()}`}
+        >
+          <Ionicons name="remove" size={18} color={colors.bubbleAccent} />
+        </Pressable>
+        <Text style={s.stepValue} accessibilityLiveRegion="polite">
+          {value}
+          {suffix ?? ""}
+        </Text>
+        <Pressable
+          onPress={onIncrement}
+          hitSlop={8}
+          style={({ pressed }) => [s.stepButton, pressed && { opacity: 0.6 }]}
+          accessibilityRole="button"
+          accessibilityLabel={`Increase ${label.toLowerCase()}`}
+        >
+          <Ionicons name="add" size={18} color={colors.bubbleAccent} />
+        </Pressable>
       </View>
-      {hint ? (
-        <Body faint style={{ fontSize: 11, marginTop: 2 }}>
-          {hint}
-        </Body>
-      ) : null}
-      {warn ? (
-        <Body style={{ fontSize: 11, marginTop: 2, color: colors.warning }}>{warn}</Body>
-      ) : null}
+      {hint ? <Text style={s.hint}>{hint}</Text> : null}
+      {warn ? <Text style={[s.hint, { color: colors.warning }]}>{warn}</Text> : null}
     </View>
   );
 }
@@ -417,51 +448,84 @@ function Toggle({
   onChange: (value: boolean) => void;
 }) {
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", marginTop: spacing.sm }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
       <View style={{ flex: 1 }}>
-        <Body style={{ fontSize: 14 }}>{label}</Body>
-        {hint ? (
-          <Body faint style={{ fontSize: 11 }}>
-            {hint}
-          </Body>
-        ) : null}
+        <Text style={[s.rowLabel, { marginTop: 0 }]}>{label}</Text>
+        {hint ? <Text style={[s.hint, { marginTop: 2 }]}>{hint}</Text> : null}
       </View>
       <Switch
         value={value}
         onValueChange={onChange}
-        trackColor={{ true: colors.primary, false: colors.surfaceRaised }}
+        trackColor={{ true: colors.bubbleAccent, false: colors.hudAvatar }}
+        ios_backgroundColor={colors.hudAvatar}
         thumbColor={colors.text}
+        accessibilityLabel={label}
       />
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  chip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceMuted,
+  section: { marginTop: spacing.xl },
+  sectionLabel: {
+    color: colors.sectionLabel,
+    fontSize: 13,
+    fontWeight: "800",
+    letterSpacing: 2.5,
+    marginBottom: spacing.sm,
+    marginLeft: 4,
   },
-  chipActive: { backgroundColor: colors.primary, borderColor: "transparent" },
-  stepper: {
-    flexDirection: "row",
+  card: { padding: 18 },
+  rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.hudBorder, marginVertical: spacing.lg },
+
+  rowLabel: { color: colors.text, fontSize: 15, fontWeight: "600" },
+  body: { color: colors.hudMuted, fontSize: 14, lineHeight: 20 },
+  hint: { color: colors.hudMuted, fontSize: 12, lineHeight: 17, marginTop: spacing.sm },
+
+  segmented: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm },
+  segment: {
+    flex: 1,
+    height: 38,
     alignItems: "center",
-    gap: spacing.sm,
-    backgroundColor: colors.surfaceMuted,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
+    justifyContent: "center",
+    paddingHorizontal: 6,
+    borderRadius: 19,
+    borderWidth: 1,
+    borderColor: colors.hudBorder,
   },
-  stepperButton: { padding: 4 },
+  segmentActive: { borderColor: colors.accentRing, backgroundColor: colors.keyGhostFill },
+  segmentText: { color: colors.hudMuted, fontSize: 14, fontWeight: "600" },
+
+  stepButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    borderColor: colors.accentRing,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepValue: { color: colors.text, fontSize: 18, fontWeight: "800", minWidth: 40, textAlign: "center", ...type.tabular },
+
+  picker: { borderRadius: 19, borderColor: colors.hudLightBorder, backgroundColor: "transparent" },
+  input: { backgroundColor: colors.hudBackground, borderColor: colors.hudBorder, borderRadius: 14 },
+
   suppressedRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
-    paddingVertical: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
+    paddingVertical: spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.hudBorder,
   },
+  suppressedNumber: { color: colors.text, fontSize: 15, fontWeight: "600", ...type.tabular },
+
+  footer: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    marginTop: spacing.xxl,
+  },
+  footerText: { color: colors.hudMuted, fontSize: 12 },
 });

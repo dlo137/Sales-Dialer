@@ -2,6 +2,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, dialingSessions, leads, type DialingSession } from "@/db/schema";
 import {
+  cityPredicate,
   countReadyNow,
   countRemaining,
   getNextEligibleLead,
@@ -251,6 +252,8 @@ export type SessionStats = {
   noAnswers: number;
   interested: number;
   sales: number;
+  /** Every live lead the session works through, within its city filter. */
+  totalLeads: number;
   remaining: number;
   readyNow: number;
   averageDurationSeconds: number;
@@ -268,6 +271,7 @@ export function sessionStats(sessionId: number): SessionStats {
       noAnswers: 0,
       interested: 0,
       sales: 0,
+      totalLeads: 0,
       remaining: 0,
       readyNow: 0,
       averageDurationSeconds: 0,
@@ -298,6 +302,7 @@ export function sessionStats(sessionId: number): SessionStats {
     noAnswers: row?.noAnswers ?? 0,
     interested: row?.interested ?? 0,
     sales: row?.sales ?? 0,
+    totalLeads: countSessionLeads(session),
     remaining: countRemaining(session.listId, sessionCities(session)),
     readyNow: countReadyNow(session.listId, undefined, sessionCities(session)),
     averageDurationSeconds: Math.round(row?.avgDuration ?? 0),
@@ -319,6 +324,26 @@ export function queuePreview(sessionId: number, limit = 12): LeadRow[] {
     ...decorate(entry.lead, model),
     priority: entry.priority,
   }));
+}
+
+/**
+ * Leads the session covers, the same set `remaining` counts down from: the
+ * list's live leads, narrowed to the session's cities when it has a filter.
+ */
+function countSessionLeads(session: DialingSession): number {
+  return (
+    getDb()
+      .select({ count: sql<number>`count(*)` })
+      .from(leads)
+      .where(
+        and(
+          eq(leads.listId, session.listId),
+          eq(leads.isArchived, false),
+          cityPredicate(sessionCities(session)),
+        ),
+      )
+      .get()?.count ?? 0
+  );
 }
 
 /** Everything the dialer screen needs, in one round trip. */

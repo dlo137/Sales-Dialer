@@ -1,39 +1,135 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
-import { useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  AttemptBadge,
-  Badge,
   Body,
   Button,
-  Card,
   EmptyState,
+  GlowCard,
   Input,
-  Label,
   ProgressBar,
-  SectionHeader,
-  Stat,
-  Title,
 } from "@/components/ui";
-import { QuickDial, quickDialFab } from "@/components/QuickDial";
+import { hud } from "@/components/dialer/surfaces";
+import { Pill } from "@/components/Pill";
+import { ListScopePicker } from "@/components/home/ListScopePicker";
+import { OutcomeBubbles, type BubbleData, type BubbleKey } from "@/components/home/OutcomeBubbles";
 import { useQuery } from "@/lib/use-query";
 import { formatRelative, pluralize } from "@/lib/format";
-import { createList, dashboardStats, listsWithStats } from "@/services/lists";
+import type { LeadBucket } from "@/lib/dialing/buckets";
+import {
+  createList,
+  dashboardStats,
+  listsWithStats,
+  listOutcomeBreakdown,
+  type ListWithStats,
+} from "@/services/lists";
 import { startOrResumeSession, moveToNextLead } from "@/services/sessions";
-import { colors, radius, spacing } from "@/theme";
+import { colors, spacing, type } from "@/theme";
+
+/**
+ * The list the bubbles describe. An explicit pick wins while that list still
+ * exists. Otherwise it's the most recently updated list with leads left (lists
+ * arrive newest first), or every list if none has any left.
+ */
+function resolveScope(picked: number | "all" | null, lists: ListWithStats[]): number | null {
+  if (picked === "all") return null;
+  if (picked !== null && lists.some((list) => list.id === picked)) return picked;
+  return lists.find((list) => list.remaining > 0)?.id ?? null;
+}
 
 export default function ListsScreen() {
   const insets = useSafeAreaInsets();
-  const [quickDialOpen, setQuickDialOpen] = useState(false);
-  const { data } = useQuery(() => ({
-    lists: listsWithStats(),
-    stats: dashboardStats(),
-  }));
+  const [pickedScope, setPickedScope] = useState<number | "all" | null>(null);
+  const [scopePickerOpen, setScopePickerOpen] = useState(false);
+  const { data } = useQuery(() => {
+    const lists = listsWithStats();
+    const scopeId = resolveScope(pickedScope, lists);
+    return {
+      lists,
+      stats: dashboardStats(),
+      scopeId,
+      outcomes: listOutcomeBreakdown(scopeId),
+    };
+  }, [pickedScope]);
 
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
+
+  /**
+   * The new-list form sits below the circles, which is exactly where the
+   * keyboard opens. Once it's up, bring the Lead lists heading to the top so
+   * the field and its button sit above the keyboard rather than behind it.
+   */
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const listsTop = useRef(0);
+  useEffect(() => {
+    if (!creating) return;
+    const sub = Keyboard.addListener("keyboardDidShow", () => {
+      scrollRef.current?.scrollTo({ y: Math.max(0, listsTop.current - spacing.sm), animated: true });
+    });
+    return () => sub.remove();
+  }, [creating]);
+
+  const scopeList = data.lists.find((list) => list.id === data.scopeId) ?? null;
+  // The circles, the line under them and the list cards all read these, so
+  // "left to call" is the same number wherever it appears.
+  const sum = (pick: (list: ListWithStats) => number) => data.lists.reduce((n, list) => n + pick(list), 0);
+  const scopeTotals = scopeList ?? {
+    name: "All lists",
+    totalLeads: sum((l) => l.totalLeads),
+    remaining: sum((l) => l.remaining),
+    contacted: sum((l) => l.contacted),
+    uncalled: sum((l) => l.uncalled),
+  };
+  const scopeDonePct =
+    scopeTotals.totalLeads === 0 ? 0 : Math.round((scopeTotals.contacted / scopeTotals.totalLeads) * 100);
+
+  /** Leads in the scoped list narrowed to one bubble; with every list in scope, pick one first. */
+  function openLeads(query: { bucket: LeadBucket } | { filter: "called" }) {
+    if (!scopeList) return setScopePickerOpen(true);
+    router.push({ pathname: "/list/[id]", params: { id: String(scopeList.id), ...query } });
+  }
+
+  const heroSubtitle = !scopeList
+    ? "Pick a list to dial"
+    : scopeList.remaining === 0
+      ? "List finished"
+      : "Tap to start dialing";
+
+  const { buckets } = data.outcomes;
+  const bubble = (count: number, words: string, onPress?: () => void): BubbleData => ({
+    count,
+    onPress,
+    accessibilityLabel: `${count} ${words}${onPress ? ", opens leads" : ""}`,
+  });
+  const bubbles: Record<BubbleKey, BubbleData> = {
+    // Leads not called yet: each new lead called moves one from here to Completed.
+    totalLeads: {
+      count: scopeTotals.uncalled,
+      onPress: !scopeList
+        ? () => setScopePickerOpen(true)
+        : scopeList.remaining > 0
+          ? () => startDialing(scopeList.id)
+          : undefined,
+      accessibilityLabel:
+        `${scopeTotals.uncalled} of ${scopeTotals.totalLeads} leads not called yet, ` +
+        `${data.outcomes.totalCalls} calls recorded. ${heroSubtitle}`,
+    },
+    booked: bubble(buckets.booked, "leads booked", () => openLeads({ bucket: "booked" })),
+    // With one list in view, its own follow-ups; across every list, the Follow-Ups tab.
+    followUps: bubble(buckets.followUps, "leads waiting on a follow-up", () =>
+      scopeList ? openLeads({ bucket: "followUps" }) : router.push("/follow-ups"),
+    ),
+    completed: bubble(scopeTotals.contacted, "leads called", () => openLeads({ filter: "called" })),
+    noAnswer: bubble(buckets.noAnswer, "leads with no answer", () => openLeads({ bucket: "noAnswer" })),
+    rejects: bubble(buckets.rejects, "leads not interested", () => openLeads({ bucket: "rejects" })),
+    voicemail: bubble(buckets.voicemail, "leads at voicemail", () => openLeads({ bucket: "voicemail" })),
+    dnc: bubble(buckets.dnc, "leads marked do not call", () => openLeads({ bucket: "dnc" })),
+    // Moves with every call, outcome or not, so a session always shows up here.
+    callsToday: bubble(data.outcomes.callsToday, "calls made today"),
+  };
 
   function startDialing(listId: number) {
     const session = startOrResumeSession(listId);
@@ -53,142 +149,221 @@ export default function ListsScreen() {
   }
 
   return (
-    // The scroll view is wrapped so the dial button can sit in the body's
-    // corner rather than scrolling away with the content.
     <View style={{ flex: 1 }}>
       <ScrollView
+        ref={scrollRef}
+        // iOS: room for the keyboard, so the form can scroll clear of it.
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
         style={{ flex: 1 }}
-        contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl + 72 }}
+        contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}
       >
-        {quickDialOpen ? <QuickDial onClose={() => setQuickDialOpen(false)} /> : null}
+      {data.lists.length > 0 ? (
+        <>
+          <Pressable
+            onPress={() => setScopePickerOpen(true)}
+            style={s.scopeRow}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Showing ${scopeTotals.name}. Change list.`}
+          >
+            <Body muted style={{ fontSize: 14, fontWeight: "600", flexShrink: 1 }} numberOfLines={1}>
+              {scopeTotals.name}
+            </Body>
+            <Ionicons name="chevron-down" size={16} color={colors.textMuted} />
+          </Pressable>
 
-      <View style={s.statRow}>
-        <Stat label="Calls today" value={data.stats.callsToday} tone="primary" />
-        <Stat label="Reached" value={data.stats.reachedToday} tone={data.stats.reachedToday ? "success" : undefined} />
-        <Stat label="Remaining" value={data.stats.remaining} />
-      </View>
+          <OutcomeBubbles bubbles={bubbles} heroSubtitle={heroSubtitle} />
+
+          <View style={s.scopeProgress}>
+            <Body faint style={{ fontSize: 12, textAlign: "center" }}>
+              {scopeTotals.uncalled.toLocaleString()} left to call · {pluralize(data.outcomes.totalCalls, "call")} made
+            </Body>
+            <ProgressBar value={scopeDonePct} style={{ alignSelf: "stretch", marginTop: spacing.xs }} />
+          </View>
+
+          <ListScopePicker
+            visible={scopePickerOpen}
+            lists={data.lists}
+            selected={data.scopeId}
+            onClose={() => setScopePickerOpen(false)}
+            onSelect={(id) => {
+              setPickedScope(id ?? "all");
+              setScopePickerOpen(false);
+            }}
+          />
+        </>
+      ) : null}
 
       <View style={{ height: spacing.lg }} />
 
-      <SectionHeader
-        right={
-          <Pressable onPress={() => setCreating((v) => !v)} hitSlop={10}>
-            <Ionicons name={creating ? "close" : "add"} size={22} color={colors.primary} />
-          </Pressable>
-        }
-      >
-        Lead lists
-      </SectionHeader>
+      <View style={s.sectionRow} onLayout={(e) => (listsTop.current = e.nativeEvent.layout.y)}>
+        <Text style={s.sectionLabel} accessibilityRole="header">
+          LEAD LISTS
+        </Text>
+        <Pill
+          label={creating ? "Cancel" : "New list"}
+          icon={creating ? "close" : "add"}
+          tone={creating ? "neutral" : "accent"}
+          onPress={() => setCreating((v) => !v)}
+          style={s.smallPill}
+        />
+      </View>
 
       {creating ? (
-        <Card style={{ padding: spacing.md, marginBottom: spacing.md }}>
-          <Label>New list name</Label>
+        <GlowCard style={s.card} contentStyle={s.cardBody}>
+          <Text style={s.fieldLabel}>NEW LIST NAME</Text>
           <Input
             value={newName}
             onChangeText={setNewName}
             placeholder="Monday Prospects"
+            placeholderTextColor={colors.textFaint}
             autoFocus
             returnKeyType="done"
             onSubmitEditing={create}
-            style={{ marginTop: spacing.xs }}
+            style={s.input}
           />
-          <Button label="Create list" onPress={create} disabled={!newName.trim()} style={{ marginTop: spacing.sm }} />
-        </Card>
+          <Button
+            label="Create list"
+            icon="checkmark"
+            variant="accent"
+            glow
+            onPress={create}
+            disabled={!newName.trim()}
+            fullWidth
+            style={{ marginTop: spacing.md }}
+          />
+        </GlowCard>
       ) : null}
 
       {data.lists.length === 0 ? (
-        <Card>
-          <EmptyState
-            icon="people-outline"
-            title="No lead lists yet"
-            description="Import a spreadsheet, or photograph a lead sheet with your camera."
-            action={<Button label="Import leads" icon="cloud-upload" onPress={() => router.push("/import")} />}
-          />
-        </Card>
+        <EmptyState
+          size="lg"
+          icon="people-outline"
+          title="No lead lists yet"
+          description="Import a spreadsheet, or photograph a lead sheet with your camera."
+          action={
+            <Button
+              label="Import leads"
+              icon="cloud-upload"
+              variant="accent"
+              size="pill"
+              glow
+              onPress={() => router.push("/import")}
+            />
+          }
+        />
       ) : (
-        data.lists.map((list) => (
-          <Card key={list.id} style={s.listCard}>
-            <Pressable onPress={() => router.push(`/list/${list.id}`)} style={s.listBody}>
+        data.lists.map((list) => {
+          const finished = list.remaining === 0;
+          return (
+            <GlowCard
+              key={list.id}
+              onPress={() => router.push(`/list/${list.id}`)}
+              style={s.card}
+              contentStyle={s.cardBody}
+              accessibilityLabel={`${list.name}, ${pluralize(list.totalLeads, "lead")}, ${list.uncalled} left to call`}
+              accessibilityHint="Opens the list"
+            >
               <View style={s.listHeader}>
-                <Title style={{ fontSize: 16, flexShrink: 1 }}>{list.name}</Title>
-                <Badge label={pluralize(list.totalLeads, "lead")} />
+                <Text style={s.listName} numberOfLines={1}>
+                  {list.name}
+                </Text>
+                <Text style={s.listCount}>{pluralize(list.totalLeads, "lead")}</Text>
               </View>
 
               {list.description ? (
-                <Body muted numberOfLines={1} style={{ fontSize: 13, marginTop: 2 }}>
+                <Text style={s.muted} numberOfLines={1}>
                   {list.description}
-                </Body>
+                </Text>
               ) : null}
 
               <View style={s.progressRow}>
-                <ProgressBar value={list.completionPct} style={{ flex: 1 }} />
-                <Body faint style={{ fontSize: 12 }}>
-                  {list.completionPct}%
-                </Body>
+                <View style={s.track}>
+                  <View style={[s.fill, { width: `${Math.min(100, Math.max(0, list.calledPct))}%` }]} />
+                </View>
+                <Text style={[s.pct, finished && { color: colors.success }]}>{list.calledPct}%</Text>
               </View>
 
-              <Body faint style={{ fontSize: 12, marginTop: 4 }}>
-                {list.remaining} remaining · {list.contacted} contacted · updated{" "}
-                {formatRelative(list.updatedAt)}
-              </Body>
-            </Pressable>
+              <Text style={s.meta}>
+                {list.uncalled > 0 || finished
+                  ? `${list.uncalled.toLocaleString()} left to call`
+                  : `All called · ${list.remaining.toLocaleString()} to retry`}{" "}
+                · {list.contacted.toLocaleString()} called · updated {formatRelative(list.updatedAt)}
+              </Text>
 
-            <View style={s.listActions}>
-              <Button
-                label={list.remaining === 0 ? "Finished" : "Start Dialing"}
-                icon={list.remaining === 0 ? "checkmark-circle" : "call"}
-                variant={list.remaining === 0 ? "outline" : "primary"}
-                size="sm"
-                disabled={list.remaining === 0}
-                onPress={() => startDialing(list.id)}
-                style={{ flex: 1 }}
-              />
-              <Button
-                label="Open"
-                variant="secondary"
-                size="sm"
-                onPress={() => router.push(`/list/${list.id}`)}
-              />
-            </View>
-          </Card>
-        ))
+              <View style={s.listActions}>
+                {finished ? (
+                  <Pill label="Finished" icon="checkmark-circle" disabled onPress={() => {}} style={[s.actionPill, { flex: 1 }]} />
+                ) : (
+                  <Button
+                    label="Start Dialing"
+                    icon="call"
+                    variant="accent"
+                    glow
+                    onPress={() => startDialing(list.id)}
+                    style={{ flex: 1 }}
+                  />
+                )}
+                <Pill label="Open" onPress={() => router.push(`/list/${list.id}`)} style={s.actionPill} />
+              </View>
+            </GlowCard>
+          );
+        })
       )}
 
       {data.stats.followUps > 0 ? (
-        <Card style={{ marginTop: spacing.lg, padding: spacing.md }}>
-          <Pressable onPress={() => router.push("/follow-ups")} style={s.followRow}>
-            <Ionicons name="calendar" size={18} color={colors.warning} />
-            <Body style={{ flex: 1 }}>
-              {pluralize(data.stats.followUps, "follow-up")} scheduled
-            </Body>
-            <Ionicons name="chevron-forward" size={16} color={colors.textFaint} />
-          </Pressable>
-        </Card>
+        <Pressable
+          onPress={() => router.push("/follow-ups")}
+          style={({ pressed }) => [hud.quietCard, s.followRow, pressed && { opacity: 0.75 }]}
+          accessibilityRole="button"
+          accessibilityHint="Opens follow-ups"
+        >
+          <Ionicons name="calendar" size={18} color={colors.warning} />
+          <Text style={s.followText}>{pluralize(data.stats.followUps, "follow-up")} scheduled</Text>
+          <Ionicons name="chevron-forward" size={16} color={colors.hudMuted} />
+        </Pressable>
       ) : null}
       </ScrollView>
-
-      <Pressable
-        onPress={() => setQuickDialOpen((open) => !open)}
-        style={[quickDialFab.fab, { bottom: insets.bottom + spacing.lg }]}
-        accessibilityLabel={quickDialOpen ? "Close the dialer" : "Dial a number"}
-      >
-        <Ionicons name={quickDialOpen ? "close" : "call"} size={24} color={colors.onPrimary} />
-      </Pressable>
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  statRow: { flexDirection: "row", gap: spacing.sm },
-  listCard: { marginBottom: spacing.md, overflow: "hidden" },
-  listBody: { padding: spacing.md },
-  listHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
-  progressRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md },
-  listActions: {
+  scopeRow: {
     flexDirection: "row",
-    gap: spacing.sm,
-    padding: spacing.md,
-    paddingTop: 0,
+    alignItems: "center",
+    alignSelf: "center",
+    gap: spacing.xs,
+    marginBottom: spacing.xl,
   },
-  followRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  scopeProgress: { alignItems: "center", alignSelf: "center", width: "60%", marginTop: spacing.xl, marginBottom: spacing.lg },
+  sectionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: spacing.md,
+  },
+  sectionLabel: { color: colors.sectionLabel, fontSize: 13, fontWeight: "800", letterSpacing: 2.5, marginLeft: 4 },
+  smallPill: { height: 32, borderRadius: 16, paddingHorizontal: 12 },
+
+  card: { marginBottom: spacing.md },
+  cardBody: { padding: 18 },
+  fieldLabel: { color: colors.hudMuted, fontSize: 11, fontWeight: "700", letterSpacing: 2, marginBottom: 6 },
+  input: { backgroundColor: colors.hudBackground, borderColor: colors.hudBorder, borderRadius: 14 },
+
+  listHeader: { flexDirection: "row", alignItems: "baseline", gap: spacing.sm },
+  listName: { flex: 1, color: colors.text, fontSize: 18, fontWeight: "700" },
+  listCount: { color: colors.hudMuted, fontSize: 13, ...type.tabular },
+  muted: { color: colors.hudMuted, fontSize: 13, marginTop: 2 },
+  progressRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md },
+  track: { flex: 1, height: 4, borderRadius: 2, backgroundColor: colors.hudTrack, overflow: "hidden" },
+  fill: { height: 4, borderRadius: 2, backgroundColor: colors.bubbleAccent },
+  pct: { color: colors.bubbleAccent, fontSize: 13, fontWeight: "700", minWidth: 36, textAlign: "right", ...type.tabular },
+  meta: { color: colors.hudMuted, fontSize: 12, marginTop: spacing.sm },
+  listActions: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.lg },
+  actionPill: { height: 44, borderRadius: 22 },
+
+  followRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.sm },
+  followText: { flex: 1, color: colors.text, fontSize: 15 },
 });

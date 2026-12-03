@@ -14,8 +14,9 @@ export default function TabsLayout() {
           backgroundColor: colors.surface,
           borderTopColor: colors.border,
         },
-        tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: colors.textFaint,
+        // The cyan the rest of the app is built on; unselected tabs in its muted blue-grey.
+        tabBarActiveTintColor: colors.bubbleAccent,
+        tabBarInactiveTintColor: colors.hudMuted,
         tabBarLabelStyle: { fontSize: 11, fontWeight: "600" },
         sceneStyle: { backgroundColor: colors.background },
       }}
@@ -25,28 +26,35 @@ export default function TabsLayout() {
         options={{
           title: "Lists",
           headerTitle: "Auto Dialer",
-          tabBarIcon: ({ color, size }) => <Ionicons name="list" size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <Ionicons name="list" size={size} color={color as string} />,
         }}
       />
       <Tabs.Screen
         name="follow-ups"
         options={{
           title: "Follow-Ups",
-          tabBarIcon: ({ color, size }) => <Ionicons name="calendar" size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <Ionicons name="calendar" size={size} color={color as string} />,
+        }}
+      />
+      <Tabs.Screen
+        name="keypad"
+        options={{
+          title: "Dial",
+          tabBarIcon: ({ color, size }) => <Ionicons name="keypad" size={size} color={color as string} />,
         }}
       />
       <Tabs.Screen
         name="import"
         options={{
           title: "Import",
-          tabBarIcon: ({ color, size }) => <Ionicons name="cloud-upload" size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <Ionicons name="cloud-upload" size={size} color={color as string} />,
         }}
       />
       <Tabs.Screen
         name="settings"
         options={{
           title: "Settings",
-          tabBarIcon: ({ color, size }) => <Ionicons name="settings" size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => <Ionicons name="settings" size={size} color={color as string} />,
         }}
       />
     </Tabs>

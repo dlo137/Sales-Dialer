@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { getDb } from "@/db";
-import { leadLists, leads, callAttempts } from "@/db/schema";
-import { dashboardStats, listsWithStats } from "@/services/lists";
+import { leadLists, leads, callAttempts, dialingSessions } from "@/db/schema";
+import { dashboardStats, listsWithStats, listOutcomeBreakdown } from "@/services/lists";
 
 const NOW = () => Math.floor(Date.now() / 1000);
 
@@ -136,5 +136,83 @@ describe("dashboard statistics", () => {
     const stats = dashboardStats();
     expect(stats.callsToday).toBe(1);
     expect(stats.reachedToday).toBe(1);
+  });
+});
+
+describe("list outcome breakdown", () => {
+  function addAttempt(listId: number, leadId: number, outcome: string | null) {
+    getDb()
+      .insert(callAttempts)
+      .values({
+        leadId,
+        listId,
+        attemptNumber: 1,
+        provider: "mock",
+        phoneNumber: "+14075550001",
+        callState: "ENDED",
+        outcome,
+        createdAt: NOW(),
+      })
+      .run();
+  }
+
+  it("reads a freshly uploaded sheet's comments before any call is made", () => {
+    addLead(listA, "+14075550001", { coworkerNotes: JSON.stringify({ DW: "na", AR: "booked" }) });
+    addLead(listA, "+14075550002", { coworkerNotes: JSON.stringify({ DW: "na", AR: "x" }) });
+    addLead(listA, "+14075550003", { notes: "vm left" });
+    addLead(listA, "+14075550004", { notes: "NI" });
+    addLead(listA, "+14075550005", { coworkerNotes: JSON.stringify({ DW: "DNC" }) });
+    addLead(listA, "+14075550006", { coworkerNotes: JSON.stringify({ DW: "nis" }) }); // closed, no bubble
+    addLead(listA, "+14075550007", { notes: "mailer" }); // not a dial
+    addLead(listA, "+14075550008"); // untouched
+
+    const result = listOutcomeBreakdown(listA);
+    expect(result.buckets).toEqual({ booked: 1, followUps: 0, rejects: 1, noAnswer: 1, voicemail: 1, dnc: 1 });
+    // na, booked, na, x, vm left, NI, DNC, nis — mailer is not a call.
+    expect(result.sheetCalls).toBe(8);
+    expect(result.appCalls).toBe(0);
+    expect(result.totalCalls).toBe(8);
+  });
+
+  it("adds this app's calls and outcomes, scoped to one list or all of them", () => {
+    const a = addLead(listA, "+14075550001", { lastOutcome: "no_answer", status: "attempted", attemptCount: 1 });
+    const b = addLead(listB, "+14075550002", { lastOutcome: "sale", status: "sale", attemptCount: 1 });
+    addAttempt(listA, a.id, "no_answer");
+    addAttempt(listB, b.id, "sale");
+
+    expect(listOutcomeBreakdown(listA).buckets.noAnswer).toBe(1);
+    expect(listOutcomeBreakdown(listA).buckets.booked).toBe(0);
+    expect(listOutcomeBreakdown(listA).appCalls).toBe(1);
+
+    const all = listOutcomeBreakdown(null);
+    expect(all.buckets.booked).toBe(1);
+    expect(all.appCalls).toBe(2);
+  });
+
+  it("leaves archived leads out", () => {
+    addLead(listA, "+14075550001", { notes: "na", isArchived: true });
+    const result = listOutcomeBreakdown(listA);
+    expect(result.buckets.noAnswer).toBe(0);
+    expect(result.totalCalls).toBe(0);
+  });
+
+  it("counts callbacks due by the end of today, overdue included, but not later ones", () => {
+    addLead(listA, "+14075550001", { followUpAt: NOW() - 3600 });
+    addLead(listA, "+14075550002", { followUpAt: NOW() + 3 * 24 * 60 * 60 });
+    addLead(listB, "+14075550003", { followUpAt: NOW() - 60 });
+
+    expect(listOutcomeBreakdown(listA).callbacksDue).toBe(1);
+    expect(listOutcomeBreakdown(listA).buckets.followUps).toBe(2);
+    expect(listOutcomeBreakdown(null).callbacksDue).toBe(2);
+  });
+
+  it("counts leads held back as skipped in open sessions", () => {
+    const db = getDb();
+    db.insert(dialingSessions).values({ listId: listA, status: "active", skippedLeadIds: "[1,2,3]" }).run();
+    db.insert(dialingSessions).values({ listId: listB, status: "ended", skippedLeadIds: "[4]" }).run();
+
+    expect(listOutcomeBreakdown(listA).skipped).toBe(3);
+    expect(listOutcomeBreakdown(listB).skipped).toBe(0);
+    expect(listOutcomeBreakdown(null).skipped).toBe(3);
   });
 });

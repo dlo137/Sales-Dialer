@@ -17,7 +17,6 @@ import {
   Label,
   SectionHeader,
   Stat,
-  Title,
 } from "@/components/ui";
 import { analyzeRows, summarize, type AnalyzedRow } from "@/lib/imports/analyze";
 import { countCities, includedRows } from "@/lib/imports/cities";
@@ -374,54 +373,67 @@ export default function ImportScreen() {
 
   if (!source) {
     return (
-      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
-        <Card style={{ padding: spacing.lg }}>
-          <Title style={{ fontSize: 17 }}>Add leads</Title>
-          <Body muted style={{ fontSize: 13, marginTop: 4 }}>
-            Everything is reviewed and editable before it is saved.
-          </Body>
+      // Same look as the empty Follow-Ups screen: glowing badge, centred, with
+      // the main way in as the glowing pill. Scrolls on a short phone.
+      <ScrollView contentContainerStyle={{ flexGrow: 1, paddingBottom: insets.bottom + spacing.xxl }}>
+        <EmptyState
+          size="lg"
+          icon="cloud-upload-outline"
+          title="Add leads"
+          description="Everything is reviewed and editable before it is saved."
+          action={
+            <View>
+              <View style={{ gap: spacing.md }}>
+                <Button
+                  label="Choose a spreadsheet"
+                  icon="document-text"
+                  variant="accent"
+                  size="pill"
+                  glow
+                  onPress={pickSpreadsheet}
+                  fullWidth
+                />
+                <Button
+                  label="Photograph a lead sheet"
+                  icon="camera"
+                  variant="secondary"
+                  onPress={() => void pickImage("camera")}
+                  fullWidth
+                  style={s.pillSecondary}
+                />
+                <Button
+                  label="Pick a screenshot"
+                  icon="images"
+                  variant="secondary"
+                  onPress={() => void pickImage("library")}
+                  fullWidth
+                  style={s.pillSecondary}
+                />
+              </View>
 
-          <View style={{ gap: spacing.sm, marginTop: spacing.lg }}>
-            <Button label="Choose a spreadsheet" icon="document-text" onPress={pickSpreadsheet} fullWidth />
-            <Button
-              label="Photograph a lead sheet"
-              icon="camera"
-              variant="secondary"
-              onPress={() => void pickImage("camera")}
-              fullWidth
-            />
-            <Button
-              label="Pick a screenshot"
-              icon="images"
-              variant="secondary"
-              onPress={() => void pickImage("library")}
-              fullWidth
-            />
-          </View>
-
-          <Divider style={{ marginVertical: spacing.lg }} />
-
-          <View style={{ gap: spacing.sm }}>
-            <View style={s.capabilityRow}>
-              <Ionicons name="checkmark-circle" size={15} color={colors.success} />
-              <Body muted style={{ fontSize: 12, flex: 1 }}>
-                CSV and XLSX always work — no setup.
-              </Body>
+              <View style={{ gap: spacing.sm, marginTop: spacing.xl }}>
+                <View style={s.capabilityRow}>
+                  <Ionicons name="checkmark-circle" size={15} color={colors.success} />
+                  <Body muted style={{ fontSize: 12, flex: 1 }}>
+                    CSV and XLSX always work — no setup.
+                  </Body>
+                </View>
+                <View style={s.capabilityRow}>
+                  <Ionicons
+                    name={ocrReady ? "checkmark-circle" : "alert-circle"}
+                    size={15}
+                    color={ocrReady ? colors.success : colors.warning}
+                  />
+                  <Body muted style={{ fontSize: 12, flex: 1 }}>
+                    {ocrReady
+                      ? "Picture import is ready."
+                      : "Picture import needs a Claude API key — add one in Settings."}
+                  </Body>
+                </View>
+              </View>
             </View>
-            <View style={s.capabilityRow}>
-              <Ionicons
-                name={ocrReady ? "checkmark-circle" : "alert-circle"}
-                size={15}
-                color={ocrReady ? colors.success : colors.warning}
-              />
-              <Body muted style={{ fontSize: 12, flex: 1 }}>
-                {ocrReady
-                  ? "Picture import is ready."
-                  : "Picture import needs a Claude API key — add one in Settings."}
-              </Body>
-            </View>
-          </View>
-        </Card>
+          }
+        />
       </ScrollView>
     );
   }
@@ -776,6 +788,8 @@ function Chip({
 const s = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: colors.background },
   capabilityRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  // The other ways in: the same pill shape as the main button, without the glow.
+  pillSecondary: { height: 48, borderRadius: 24 },
   chip: {
     paddingHorizontal: spacing.md,
     paddingVertical: 7,

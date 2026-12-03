@@ -2,23 +2,12 @@ import { Ionicons } from "@expo/vector-icons";
 import { Linking, Platform } from "react-native";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View, type TextInputProps } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CoworkerNotes } from "@/components/CoworkerNotes";
-import { PriorityPanel } from "@/components/LeadPriority";
-import {
-  AttemptBadge,
-  Body,
-  Button,
-  Card,
-  Divider,
-  EmptyState,
-  Input,
-  Label,
-  SectionHeader,
-  StatusBadge,
-  Title,
-} from "@/components/ui";
+import { hud } from "@/components/dialer/surfaces";
+import { Pill } from "@/components/Pill";
+import { AttemptBadge, Button, EmptyState, GlowCard, Input, StatusBadge } from "@/components/ui";
 import { nextLineFor, startCall } from "@/services/calls";
 import { OUTCOME_LIST, TEMPERATURES, type Temperature } from "@/lib/dialing/outcomes";
 import { addressLines, formatAddress, formatDateTime, formatDuration, titleCase } from "@/lib/format";
@@ -34,6 +23,16 @@ import {
 } from "@/services/leads";
 import { getSettings } from "@/services/settings";
 import { colors, radius, spacing, temperatureColor, type } from "@/theme";
+
+/** A field in the edit form: small caps label over a dark input. */
+function Field({ label, style, ...props }: TextInputProps & { label: string }) {
+  return (
+    <View style={style}>
+      <Text style={s.fieldLabel}>{label}</Text>
+      <Input placeholderTextColor={colors.textFaint} style={s.input} {...props} />
+    </View>
+  );
+}
 
 export default function LeadScreen() {
   const { id: raw } = useLocalSearchParams<{ id: string }>();
@@ -187,46 +186,52 @@ export default function LeadScreen() {
 
   return (
     <ScrollView
+      style={{ backgroundColor: colors.hudBackground }}
       contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}
       keyboardShouldPersistTaps="handled"
     >
-      <Stack.Screen options={{ title: lead.fullName || "Lead" }} />
+      <Stack.Screen
+        options={{
+          title: lead.fullName || "Lead",
+          headerStyle: { backgroundColor: colors.hudBackground },
+          contentStyle: { backgroundColor: colors.hudBackground },
+        }}
+      />
 
       {/* Identity + call */}
-      <Card style={{ padding: spacing.lg }}>
+      <GlowCard radius={22} contentStyle={{ padding: 18 }}>
         {editing ? (
-          <View style={{ gap: spacing.sm }}>
-            <Label>Name</Label>
-            <Input value={form.fullName} onChangeText={(v) => setForm((f) => ({ ...f, fullName: v }))} />
-            <Label>Company</Label>
-            <Input value={form.company} onChangeText={(v) => setForm((f) => ({ ...f, company: v }))} />
-            <Label>Phone</Label>
-            <Input
+          <View style={{ gap: spacing.md }}>
+            <Text style={s.cardTitle}>Edit lead</Text>
+            <Field label="NAME" value={form.fullName} onChangeText={(v) => setForm((f) => ({ ...f, fullName: v }))} />
+            <Field label="COMPANY" value={form.company} onChangeText={(v) => setForm((f) => ({ ...f, company: v }))} />
+            <Field
+              label="PHONE"
               value={form.phonePrimary}
               onChangeText={(v) => setForm((f) => ({ ...f, phonePrimary: v }))}
               keyboardType="phone-pad"
             />
-            <Label>Alternate phone</Label>
-            <Input
+            <Field
+              label="ALTERNATE PHONE"
               value={form.phoneSecondary}
               onChangeText={(v) => setForm((f) => ({ ...f, phoneSecondary: v }))}
               keyboardType="phone-pad"
             />
-            <Label>Email</Label>
-            <Input
+            <Field
+              label="EMAIL"
               value={form.email}
               onChangeText={(v) => setForm((f) => ({ ...f, email: v }))}
               autoCapitalize="none"
               keyboardType="email-address"
             />
-            <Label>Address</Label>
-            <Input
+            <Field
+              label="ADDRESS"
               value={form.address}
               onChangeText={(v) => setForm((f) => ({ ...f, address: v }))}
               autoCapitalize="words"
             />
-            <Label>City</Label>
-            <Input
+            <Field
+              label="CITY"
               value={form.city}
               onChangeText={(v) => setForm((f) => ({ ...f, city: v }))}
               autoCapitalize="words"
@@ -234,119 +239,87 @@ export default function LeadScreen() {
             {/* State and postcode share a row: both are short, and pairing them
               * keeps the form from running off the bottom of the sheet. */}
             <View style={{ flexDirection: "row", gap: spacing.sm }}>
-              <View style={{ flex: 1 }}>
-                <Label>State</Label>
-                <Input
-                  value={form.state}
-                  onChangeText={(v) => setForm((f) => ({ ...f, state: v }))}
-                  autoCapitalize="characters"
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Label>Postal code</Label>
-                <Input
-                  value={form.postalCode}
-                  onChangeText={(v) => setForm((f) => ({ ...f, postalCode: v }))}
-                  autoCapitalize="characters"
-                />
-              </View>
+              <Field
+                label="STATE"
+                style={{ flex: 1 }}
+                value={form.state}
+                onChangeText={(v) => setForm((f) => ({ ...f, state: v }))}
+                autoCapitalize="characters"
+              />
+              <Field
+                label="POSTAL CODE"
+                style={{ flex: 1 }}
+                value={form.postalCode}
+                onChangeText={(v) => setForm((f) => ({ ...f, postalCode: v }))}
+                autoCapitalize="characters"
+              />
             </View>
-            <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-              <Button label="Save" icon="checkmark" onPress={save} style={{ flex: 1 }} />
-              <Button label="Cancel" variant="ghost" onPress={() => setEditing(false)} />
+            <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.xs }}>
+              <Button label="Save" icon="checkmark" variant="accent" size="pill" glow onPress={save} style={{ flex: 1 }} />
+              <Pill label="Cancel" onPress={() => setEditing(false)} style={{ height: 48, borderRadius: 24 }} />
             </View>
           </View>
         ) : (
           <>
-            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: spacing.sm }}>
-              <Title style={{ flex: 1 }}>{lead.fullName || "Unnamed lead"}</Title>
-              <Pressable onPress={beginEdit} hitSlop={10}>
-                <Ionicons name="create-outline" size={19} color={colors.textMuted} />
+            <View style={s.nameRow}>
+              <Text style={s.name}>{lead.fullName || "Unnamed lead"}</Text>
+              <Pressable onPress={beginEdit} hitSlop={10} accessibilityRole="button" accessibilityLabel="Edit lead">
+                <Ionicons name="create-outline" size={20} color={colors.bubbleAccent} />
               </Pressable>
             </View>
 
-            {lead.company ? (
-              <Body muted style={{ marginTop: 2 }}>
-                {lead.company}
-              </Body>
-            ) : null}
+            {lead.company ? <Text style={s.company}>{lead.company}</Text> : null}
 
-            <Body style={{ fontSize: 20, fontWeight: "700", marginTop: spacing.md, ...type.tabular }}>
-              {lead.phoneDisplay || "No valid phone number"}
-            </Body>
-            {lead.phoneSecondaryDisplay ? (
-              <Body muted style={{ fontSize: 14, ...type.tabular }}>
-                Alt · {lead.phoneSecondaryDisplay}
-              </Body>
-            ) : null}
+            <Text style={s.phone}>{lead.phoneDisplay || "No valid phone number"}</Text>
+            {lead.phoneSecondaryDisplay ? <Text style={s.alt}>Alt · {lead.phoneSecondaryDisplay}</Text> : null}
 
             {/* Directly under the number: on a lead sheet the address is the
               * second thing you reach for, and tapping it opens directions. */}
             {addressBlock.length > 0 ? (
-              <Pressable onPress={openMap} hitSlop={6}>
-                <View style={s.addressRow}>
-                  <Ionicons
-                    name="location-outline"
-                    size={14}
-                    color={colors.textFaint}
-                    style={{ marginTop: 3 }}
-                  />
-                  <View style={{ flex: 1 }}>
-                    {addressBlock.map((line, i) => (
-                      <Body
-                        key={line}
-                        muted={i === 0}
-                        faint={i > 0}
-                        style={{ fontSize: 14 }}
-                        numberOfLines={2}
-                      >
-                        {line}
-                      </Body>
-                    ))}
-                  </View>
+              <Pressable onPress={openMap} hitSlop={6} style={s.addressRow} accessibilityRole="link">
+                <Ionicons name="location-outline" size={16} color={colors.hudMuted} style={{ marginTop: 2 }} />
+                <View style={{ flex: 1 }}>
+                  {addressBlock.map((line) => (
+                    <Text key={line} style={s.muted} numberOfLines={2}>
+                      {line}
+                    </Text>
+                  ))}
                 </View>
               </Pressable>
             ) : null}
 
-            {lead.email ? (
-              <Body muted style={{ fontSize: 14, marginTop: 2 }}>
-                {lead.email}
-              </Body>
-            ) : null}
+            {lead.email ? <Text style={[s.muted, { fontSize: 14, marginTop: 4 }]}>{lead.email}</Text> : null}
 
-            <View style={{ flexDirection: "row", gap: spacing.sm, alignItems: "center", marginTop: spacing.md }}>
+            <View style={s.badges}>
               <StatusBadge status={lead.status} isDnc={lead.isDnc} />
               <AttemptBadge count={lead.attemptCount} max={settings.maxAttempts} />
             </View>
 
-            <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.lg }}>
+            <View style={s.divider} />
+
+            <View style={{ flexDirection: "row", gap: spacing.sm }}>
               <Button
                 label="Call"
                 icon="call"
+                variant="accent"
+                size="pill"
+                glow
                 onPress={() => void call()}
                 disabled={!lead.phonePrimary || lead.isDnc}
                 style={{ flex: 1 }}
               />
               {!lead.isDnc ? (
-                <Button label="Do Not Call" icon="ban" variant="outline" onPress={markDnc} />
+                <Pill label="Do Not Call" icon="ban" tone="danger" onPress={markDnc} style={{ height: 48, borderRadius: 24 }} />
               ) : null}
             </View>
           </>
         )}
-      </Card>
-
-      {/* Calling priority — the full working, since there is room for it here */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <Label>Calling priority</Label>
-        <View style={{ marginTop: spacing.sm }}>
-          <PriorityPanel priority={lead.priority} maxAttempts={settings.maxAttempts} detailed />
-        </View>
-      </Card>
+      </GlowCard>
 
       {/* Temperature */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <Label>Temperature</Label>
-        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
+      <View style={[hud.quietCard, s.section]}>
+        <Text style={s.cardTitle}>Temperature</Text>
+        <View style={s.chipRow}>
           {TEMPERATURES.map((t) => {
             const active = lead.temperature === t;
             return (
@@ -359,44 +332,42 @@ export default function LeadScreen() {
                 style={[
                   s.chip,
                   active && {
-                    backgroundColor: t === "unclassified" ? colors.surfaceRaised : temperatureColor[t],
+                    backgroundColor: t === "unclassified" ? colors.hudAvatar : temperatureColor[t],
                     borderColor: "transparent",
                   },
                 ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
               >
-                <Body
+                <Text
                   style={{
-                    fontSize: 13,
-                    fontWeight: "600",
-                    color: active ? (t === "unclassified" ? colors.text : "#0B1220") : colors.textMuted,
+                    fontSize: 12,
+                    fontWeight: "700",
+                    color: active ? (t === "unclassified" ? colors.text : colors.onAccent) : colors.hudMuted,
                   }}
                 >
                   {t === "unclassified" ? "None" : titleCase(t)}
-                </Body>
+                </Text>
               </Pressable>
             );
           })}
         </View>
-      </Card>
+      </View>
 
       {/* Follow-up */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <SectionHeader>Follow-up</SectionHeader>
+      <View style={[hud.quietCard, s.section]}>
+        <Text style={s.cardTitle}>Follow-up</Text>
         {lead.followUpAt ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
+          <View style={s.followRow}>
             <Ionicons name="calendar" size={16} color={colors.warning} />
             <View style={{ flex: 1 }}>
-              <Body style={{ fontSize: 14, color: colors.warning }}>{formatDateTime(lead.followUpAt)}</Body>
-              {lead.followUpNote ? (
-                <Body faint style={{ fontSize: 12 }}>
-                  {lead.followUpNote}
-                </Body>
-              ) : null}
+              <Text style={{ fontSize: 15, fontWeight: "600", color: colors.warning }}>
+                {formatDateTime(lead.followUpAt)}
+              </Text>
+              {lead.followUpNote ? <Text style={s.meta}>{lead.followUpNote}</Text> : null}
             </View>
-            <Button
+            <Pill
               label="Clear"
-              variant="ghost"
-              size="sm"
               onPress={() => {
                 setFollowUp(leadId, null);
                 refresh();
@@ -404,20 +375,18 @@ export default function LeadScreen() {
             />
           </View>
         ) : (
-          <View style={{ flexDirection: "row", gap: spacing.sm }}>
-            <Button
+          <View style={s.chipRow}>
+            <Pill
               label="In 1 hour"
-              variant="secondary"
-              size="sm"
+              tone="accent"
               onPress={() => {
                 setFollowUp(leadId, Math.floor(Date.now() / 1000) + 3600);
                 refresh();
               }}
             />
-            <Button
+            <Pill
               label="Tomorrow"
-              variant="secondary"
-              size="sm"
+              tone="accent"
               onPress={() => {
                 const d = new Date();
                 d.setDate(d.getDate() + 1);
@@ -426,10 +395,9 @@ export default function LeadScreen() {
                 refresh();
               }}
             />
-            <Button
+            <Pill
               label="Next week"
-              variant="secondary"
-              size="sm"
+              tone="accent"
               onPress={() => {
                 const d = new Date();
                 d.setDate(d.getDate() + 7);
@@ -440,17 +408,18 @@ export default function LeadScreen() {
             />
           </View>
         )}
-      </Card>
+      </View>
 
       {/* Notes */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <SectionHeader>Notes</SectionHeader>
-        <View style={{ flexDirection: "row", gap: spacing.sm }}>
+      <View style={[hud.quietCard, s.section]}>
+        <Text style={s.cardTitle}>Notes</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md }}>
           <Input
             value={note}
             onChangeText={setNote}
             placeholder="Add a note"
-            style={{ flex: 1 }}
+            placeholderTextColor={colors.textFaint}
+            style={[s.input, { flex: 1 }]}
             onSubmitEditing={() => {
               if (note.trim()) {
                 addNote(leadId, note.trim());
@@ -459,96 +428,117 @@ export default function LeadScreen() {
               }
             }}
           />
-          <Button
+          <Pill
             label="Add"
-            variant="secondary"
+            tone="accent"
             disabled={!note.trim()}
             onPress={() => {
               addNote(leadId, note.trim());
               setNote("");
               refresh();
             }}
+            style={{ height: 44, borderRadius: 22 }}
           />
         </View>
 
         {/* What arrived with the lead: the sheet's comment and any colleague
           * columns, both verbatim. The same block the dialer shows, so the
           * two screens cannot disagree about what was written. */}
-        <View style={{ marginTop: spacing.md }}>
+        <View style={{ marginTop: spacing.lg }}>
           <CoworkerNotes stored={lead.coworkerNotes} imported={lead.notes} />
         </View>
 
         {notes.length === 0 ? (
-          <Body faint style={{ fontSize: 12, marginTop: spacing.md }}>
-            No notes yet.
-          </Body>
+          <Text style={[s.meta, { fontSize: 13 }]}>No notes yet.</Text>
         ) : (
-          <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
+          <View style={{ gap: spacing.sm }}>
             {notes.map((n) => (
               <View key={n.id} style={s.noteRow}>
-                <Body style={{ fontSize: 13 }}>{n.body}</Body>
-                <Body faint style={{ fontSize: 11, marginTop: 2 }}>
-                  {formatDateTime(n.createdAt)}
-                </Body>
+                <Text style={{ fontSize: 14, color: colors.text }}>{n.body}</Text>
+                <Text style={s.meta}>{formatDateTime(n.createdAt)}</Text>
               </View>
             ))}
           </View>
         )}
-      </Card>
+      </View>
 
       {/* History */}
-      <Card style={{ padding: spacing.md, marginTop: spacing.md }}>
-        <SectionHeader>Call history</SectionHeader>
+      <View style={[hud.quietCard, s.section]}>
+        <Text style={s.cardTitle}>Call history</Text>
         {history.length === 0 ? (
-          <Body faint style={{ fontSize: 13 }}>
-            No calls yet.
-          </Body>
+          <Text style={[s.meta, { fontSize: 13, marginTop: spacing.sm }]}>No calls yet.</Text>
         ) : (
-          <View style={{ gap: spacing.sm }}>
+          <View style={{ gap: spacing.md, marginTop: spacing.md }}>
             {history.map((attempt) => (
               <View key={attempt.id} style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
                 <View style={s.attemptDot}>
-                  <Body style={{ fontSize: 11, fontWeight: "700", color: colors.textMuted }}>
+                  <Text style={{ fontSize: 11, fontWeight: "700", color: colors.hudMuted }}>
                     {attempt.attemptNumber}
-                  </Body>
+                  </Text>
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Body style={{ fontSize: 13 }}>
+                  <Text style={{ fontSize: 14, color: colors.text }}>
                     {attempt.outcome
                       ? (OUTCOME_LIST.find((o) => o.value === attempt.outcome)?.label ?? attempt.outcome)
                       : "No result recorded"}
-                  </Body>
-                  <Body faint style={{ fontSize: 11 }}>
+                  </Text>
+                  <Text style={s.meta}>
                     {formatDateTime(attempt.startedAt ?? attempt.createdAt)}
                     {attempt.durationSeconds ? ` · ${formatDuration(attempt.durationSeconds)}` : ""}
-                  </Body>
+                  </Text>
                 </View>
               </View>
             ))}
           </View>
         )}
-      </Card>
+      </View>
 
-      <Button label="Delete lead" icon="trash" variant="ghost" onPress={remove} style={{ marginTop: spacing.lg }} />
+      <Pill label="Delete lead" icon="trash" tone="danger" onPress={remove} style={{ marginTop: spacing.xl, height: 44, borderRadius: 22 }} />
     </ScrollView>
   );
 }
 
 const s = StyleSheet.create({
+  nameRow: { flexDirection: "row", alignItems: "flex-start", gap: spacing.sm },
+  name: { flex: 1, color: colors.text, fontSize: 30, fontWeight: "700", lineHeight: 36 },
+  company: { color: colors.hudMuted, fontSize: 15, marginTop: 2 },
+  phone: { color: colors.hudMuted, fontSize: 20, marginTop: spacing.sm, ...type.tabular },
+  alt: { color: colors.hudMuted, fontSize: 14, marginTop: 2, ...type.tabular },
+  muted: { color: colors.hudMuted, fontSize: 15 },
+  addressRow: { flexDirection: "row", alignItems: "flex-start", gap: 6, marginTop: spacing.sm },
+  badges: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.md },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginVertical: spacing.lg },
+
+  section: { marginTop: spacing.md },
+  cardTitle: { color: colors.text, fontSize: 17, fontWeight: "700" },
+  meta: { fontSize: 12, marginTop: 2, color: colors.hudMuted },
+
+  fieldLabel: { color: colors.hudMuted, fontSize: 11, fontWeight: "700", letterSpacing: 2, marginBottom: 6 },
+  input: { backgroundColor: colors.hudBackground, borderColor: colors.hudBorder, borderRadius: 14 },
+
+  chipRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.md },
   chip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 7,
+    paddingHorizontal: 12,
+    height: 30,
+    justifyContent: "center",
     borderRadius: radius.pill,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.hudBorder,
+    backgroundColor: colors.hudBackground,
   },
-  addressRow: { flexDirection: "row", alignItems: "flex-start", gap: 6, marginTop: 4 },
-  noteRow: { backgroundColor: colors.surfaceMuted, borderRadius: radius.md, padding: spacing.sm },
-  attemptDot: {
-    width: 24,
-    height: 24,
+  followRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md },
+  noteRow: {
+    backgroundColor: colors.hudBackground,
+    borderWidth: 1,
+    borderColor: colors.hudBorder,
     borderRadius: 12,
-    backgroundColor: colors.surfaceMuted,
+    padding: spacing.sm,
+  },
+  attemptDot: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: colors.hudAvatar,
     alignItems: "center",
     justifyContent: "center",
   },

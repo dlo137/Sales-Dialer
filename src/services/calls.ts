@@ -154,6 +154,24 @@ const PROCESS_STARTED_AT = Math.floor(Date.now() / 1000);
 const MAX_PLAUSIBLE_CALL_SECONDS = 4 * 60 * 60;
 
 /**
+ * Close an open attempt without an outcome: the call happened and still
+ * counts, it just has no recorded result. Keeps any end time and duration the
+ * provider already reported.
+ */
+function closeWithoutOutcome(attempt: CallAttempt, now: number): void {
+  getDb()
+    .update(callAttempts)
+    .set({
+      callState: "ENDED",
+      endedAt: attempt.endedAt ?? now,
+      durationSeconds:
+        reportedDuration(attempt) ?? (attempt.startedAt ? Math.max(0, now - attempt.startedAt) : 0),
+    })
+    .where(eq(callAttempts.id, attempt.id))
+    .run();
+}
+
+/**
  * Close attempts that cannot possibly still be running.
  *
  * `anyActiveAttempt` blocks a new call whenever any row is DIALING, so a single
@@ -175,17 +193,7 @@ export function reapUnreachableAttempts(): number {
     return started < PROCESS_STARTED_AT || now - started > MAX_PLAUSIBLE_CALL_SECONDS;
   });
 
-  for (const attempt of dead) {
-    db.update(callAttempts)
-      .set({
-        callState: "ENDED",
-        endedAt: attempt.endedAt ?? now,
-        durationSeconds:
-          reportedDuration(attempt) ?? (attempt.startedAt ? Math.max(0, now - attempt.startedAt) : 0),
-      })
-      .where(eq(callAttempts.id, attempt.id))
-      .run();
-  }
+  for (const attempt of dead) closeWithoutOutcome(attempt, now);
 
   if (dead.length > 0) recordCallStep("reaped unreachable attempts", { count: dead.length });
   return dead.length;
@@ -203,17 +211,7 @@ export function reapAbandonedAttempts(keepLeadId?: number): number {
   if (stale.length === 0) return 0;
 
   const now = Math.floor(Date.now() / 1000);
-  for (const attempt of stale) {
-    db.update(callAttempts)
-      .set({
-        callState: "ENDED",
-        endedAt: attempt.endedAt ?? now,
-        durationSeconds:
-          reportedDuration(attempt) ?? (attempt.startedAt ? Math.max(0, now - attempt.startedAt) : 0),
-      })
-      .where(eq(callAttempts.id, attempt.id))
-      .run();
-  }
+  for (const attempt of stale) closeWithoutOutcome(attempt, now);
 
   return stale.length;
 }
@@ -576,6 +574,45 @@ export function recordDisposition(
   }
 
   return { attempt: updatedAttempt, next };
+}
+
+/**
+ * Leave a call without recording what happened, keeping it on the record.
+ *
+ * Stopping a session used to cancel the open attempt, which deleted it: a call
+ * that really went out vanished from every count, so the home screen looked
+ * as if the session had never happened. It now ends like an abandoned call
+ * does, counted, with no outcome.
+ */
+export function endAttemptUnrecorded(attemptId: number): boolean {
+  void getCallProvider().endCall();
+  const attempt = getAttempt(attemptId);
+  if (!attempt || attempt.callState !== "DIALING" || attempt.outcome) return false;
+  closeWithoutOutcome(attempt, Math.floor(Date.now() / 1000));
+  return true;
+}
+
+/**
+ * Hang up: end the call and stamp the attempt's end time.
+ *
+ * Twilio stamps `endedAt` itself when the line drops, but a call handed to
+ * the phone app (always the case in Expo Go) reports nothing back, so without
+ * this the clock ran on and the call never read as over. The stamp only fills
+ * an empty end time, so Twilio's own report is never overwritten. The outcome
+ * is left alone: the attempt stays open for the disposition card to close.
+ */
+export function hangUpAttempt(attemptId: number): boolean {
+  void getCallProvider().endCall();
+
+  const attempt = getAttempt(attemptId);
+  if (!attempt || attempt.outcome || attempt.endedAt !== null) return false;
+
+  getDb()
+    .update(callAttempts)
+    .set({ endedAt: Math.floor(Date.now() / 1000) })
+    .where(eq(callAttempts.id, attemptId))
+    .run();
+  return true;
 }
 
 /**

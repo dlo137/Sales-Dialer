@@ -1,3 +1,4 @@
+import type { LeadBucket } from "@/lib/dialing/buckets";
 import type { Temperature } from "@/lib/dialing/outcomes";
 
 /** Fields that can be edited on a lead. Phone values are re-normalized on save. */
@@ -34,6 +35,8 @@ export const LEAD_FILTERS = [
   "warm",
   "cold",
   "follow_up",
+  /** Follow-ups due by the end of today, overdue ones included: the home screen's Callbacks. */
+  "due_today",
   "completed",
   "dnc",
 ] as const;
@@ -59,6 +62,8 @@ export type LeadQuery = {
   /** Cities to show. Undefined or empty means every city. */
   cities?: string[];
   filter: LeadFilter;
+  /** Only leads in this home-screen outcome bubble (see lib/dialing/buckets.ts). */
+  bucket?: LeadBucket | null;
   sort: LeadSort;
   direction: "asc" | "desc";
   page: number;
@@ -87,6 +92,7 @@ export const FILTER_LABELS: Record<LeadFilter, string> = {
   warm: "Warm",
   cold: "Cold",
   follow_up: "Follow Up",
+  due_today: "Due today",
   completed: "Completed",
   dnc: "DNC",
 };

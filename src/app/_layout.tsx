@@ -66,7 +66,8 @@ export default function RootLayout() {
         <Stack.Screen name="lead/[id]" options={{ title: "Lead" }} />
         <Stack.Screen
           name="dial/[sessionId]"
-          options={{ headerShown: false, animation: "slide_from_bottom", gestureEnabled: false }}
+          // The header stays hidden; the title is what the next screen's back button says.
+          options={{ title: "Session", headerShown: false, animation: "slide_from_bottom", gestureEnabled: false }}
         />
       </Stack>
 

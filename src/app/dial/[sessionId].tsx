@@ -13,26 +13,20 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import {
-  AttemptBadge,
-  Badge,
-  Body,
-  Button,
-  Card,
-  Divider,
-  EmptyState,
-  Input,
-  Label,
-  PriorityBadge,
-  Stat,
-  StatusBadge,
-  Title,
-} from "@/components/ui";
-import { CallProgress } from "@/components/CallProgress";
+import { Body, Button, EmptyState, Input } from "@/components/ui";
 import { CoworkerNotes } from "@/components/CoworkerNotes";
-import { PriorityBreakdown } from "@/components/LeadPriority";
+import { CallActionButton, type CallAction } from "@/components/dialer/CallActionButton";
+import { CallTimer, type WaveMode } from "@/components/dialer/CallTimer";
+import { CountdownPill } from "@/components/dialer/CountdownPill";
+import { DispositionCard } from "@/components/dialer/DispositionCard";
+import { LeadCard } from "@/components/dialer/LeadCard";
+import { ListProgress } from "@/components/dialer/ListProgress";
+import { hud } from "@/components/dialer/surfaces";
+import { Pill } from "@/components/Pill";
+import { UpNextList } from "@/components/dialer/UpNextList";
 import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { FollowUpModal } from "@/components/FollowUpModal";
+import { callSeconds, deriveCallStatus, statusPill } from "@/lib/dialing/callStatus";
 import { OUTCOME_LIST, TEMPERATURES, type Outcome, type Temperature } from "@/lib/dialing/outcomes";
 import {
   addressLines,
@@ -47,6 +41,8 @@ import { endingFromMessage } from "@/lib/calling/endings";
 import { useQuery } from "@/lib/use-query";
 import {
   cancelAttempt,
+  endAttemptUnrecorded,
+  hangUpAttempt,
   nextLineFor,
   recordDisposition,
   reapAbandonedAttempts,
@@ -515,19 +511,27 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
   }
 
   function endSession() {
-    Alert.alert("End this session?", "Your progress is saved either way.", [
-      { text: "Keep dialing", style: "cancel" },
-      {
-        text: "End session",
-        style: "destructive",
-        onPress: () => {
-          if (liveAttempt) cancelAttempt(liveAttempt.id);
-          setSessionStatus(sessionId, "ended");
-          router.back();
+    Alert.alert(
+      "End this session?",
+      liveAttempt
+        ? "The last call has no result yet. It will still count as a call, but without an outcome. Keep dialing to record what happened first."
+        : "Your progress is saved either way.",
+      [
+        { text: "Keep dialing", style: "cancel" },
+        {
+          text: "End session",
+          style: "destructive",
+          onPress: () => {
+            // Kept and counted, not deleted: the call really went out.
+            if (liveAttempt) endAttemptUnrecorded(liveAttempt.id);
+            setSessionStatus(sessionId, "ended");
+            router.back();
+          },
         },
-      },
-    ]);
+      ],
+    );
   }
+
 
   function saveNote() {
     if (!lead || !note.trim()) return;
@@ -563,27 +567,82 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     );
   }
 
+  /* What the call section shows. Read from the same state as before; nothing here acts. */
+  const activeAttempt = snapshot.activeAttempt;
+  const inCall = Boolean(liveAttempt) || callPhase !== "idle";
+  const callInput = {
+    starting: callPhase === "starting",
+    providerStatus: activeAttempt?.providerStatus,
+    answeredAt: activeAttempt?.answeredAt,
+    endedAt: callEndedAt,
+    errorMessage: activeAttempt?.errorMessage,
+  };
+  const call = inCall ? deriveCallStatus(callInput) : null;
+  const callOver = call?.phase === "ended" || call?.phase === "failed";
+  const pill = statusPill(call, paused);
+  const timerSeconds = call ? callSeconds(callInput, call, elapsed) : 0;
+  const wave: WaveMode =
+    call?.phase === "connected"
+      ? "active"
+      : call?.phase === "ringing" || call?.phase === "starting" || call?.phase === "reconnecting"
+        ? "pulse"
+        : "flat";
+
+  function hangUp() {
+    // Ends the call and stamps its end time, which stops the timer even when
+    // the phone app carried the call and will never report it ending. The
+    // attempt stays open on purpose: the disposition card is what closes it out.
+    if (liveAttempt) hangUpAttempt(liveAttempt.id);
+    else void getCallProvider().endCall();
+    setCallPhase("idle");
+    haptic(Haptics.ImpactFeedbackStyle.Medium);
+    refresh();
+  }
+
+  const callAction: {
+    action: CallAction;
+    label?: string;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    onPress: () => void;
+  } = !inCall
+    ? paused
+      ? { action: "paused", disabled: true, onPress: () => {} }
+      : {
+          action: "call",
+          label: nextLine === "secondary" ? "Call alt" : "Call",
+          disabled: !lead?.phonePrimary,
+          onPress: () => void placeCall(nextLine),
+        }
+    : callPhase === "starting"
+      ? { action: "calling", onPress: () => {} }
+      : callOver
+        ? { action: "redial", onPress: () => void placeCall() }
+        : { action: "hangUp", accessibilityLabel: "Hang up", onPress: hangUp };
+
+  const upNext = lead ? snapshot.queue.filter((q) => q.id !== lead.id).slice(0, 5) : [];
+  const totalLeads = snapshot.stats.totalLeads;
+
   return (
     <View style={[s.screen, { paddingTop: insets.top }]}>
       {/* Top bar */}
       <View style={s.topBar}>
         {/* Step back through the leads already seen, and forward again. Both are
-          * shut off while a call is in flight, since that attempt has to be
-          * dispositioned before the screen may move. */}
-        <Pressable
-          onPress={() => previousLeadId !== null && showLead(previousLeadId)}
-          disabled={!canSteer || previousLeadId === null}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Previous lead"
-          style={s.iconButton}
-        >
-          <Ionicons
-            name="arrow-back"
-            size={22}
-            color={canSteer && previousLeadId !== null ? colors.text : colors.textFaint}
-          />
-        </Pressable>
+          * hidden while a call is open, since that attempt has to be
+          * dispositioned before the screen may move. Nothing holds their
+          * place, so the close button and Stop session take the edges. */}
+        {canSteer ? (
+          <Pressable
+            onPress={() => previousLeadId !== null && showLead(previousLeadId)}
+            disabled={previousLeadId === null}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Previous lead"
+            style={s.iconButton}
+          >
+            <Ionicons name="arrow-back" size={22} color={previousLeadId !== null ? colors.text : colors.textFaint} />
+          </Pressable>
+        ) : null}
 
         <Pressable
           onPress={() => router.back()}
@@ -605,44 +664,37 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
           </Body>
         </View>
 
-        <Pressable
-          onPress={() => {
-            setSessionStatus(sessionId, paused ? "active" : "paused");
-            setCountdown(null);
-            refresh();
-          }}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel={paused ? "Resume session" : "Pause session"}
-          style={s.iconButton}
-        >
-          <Ionicons name={paused ? "play" : "pause"} size={20} color={paused ? colors.primary : colors.textMuted} />
-        </Pressable>
-
-        <Pressable
-          onPress={endSession}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="End session"
-          style={s.iconButton}
-        >
-          <Ionicons name="stop-circle-outline" size={20} color={colors.danger} />
-        </Pressable>
-
-        <Pressable
-          onPress={() => nextLeadId !== null && showLead(nextLeadId)}
-          disabled={!canSteer || nextLeadId === null}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Next lead"
-          style={s.iconButton}
-        >
-          <Ionicons
-            name="arrow-forward"
-            size={22}
-            color={canSteer && nextLeadId !== null ? colors.text : colors.textFaint}
+        {/* Pausing is gone from here, but a session paused before (or
+          * elsewhere) would otherwise have no way back, with Call disabled. */}
+        {paused ? (
+          <Pill
+            label="Resume"
+            icon="play"
+            tone="accent"
+            onPress={() => {
+              setSessionStatus(sessionId, "active");
+              setCountdown(null);
+              refresh();
+            }}
+            style={s.topPill}
+            accessibilityLabel="Resume session"
           />
-        </Pressable>
+        ) : null}
+
+        <Pill label="Stop session" tone="danger" onPress={endSession} style={s.topPill} accessibilityLabel="Stop session" />
+
+        {canSteer ? (
+          <Pressable
+            onPress={() => nextLeadId !== null && showLead(nextLeadId)}
+            disabled={nextLeadId === null}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Next lead"
+            style={s.iconButton}
+          >
+            <Ionicons name="arrow-forward" size={22} color={nextLeadId !== null ? colors.text : colors.textFaint} />
+          </Pressable>
+        ) : null}
       </View>
 
       {!lead ? (
@@ -725,279 +777,129 @@ Twilio-named modules: ${
 
           {settings.callDiagnostics ? <CallDiagnosticsPanel /> : null}
 
+          <ListProgress
+            name={list?.name ?? "Dialing"}
+            done={Math.max(0, totalLeads - snapshot.stats.remaining)}
+            total={totalLeads}
+          />
+
+          {countdown !== null ? (
+            <CountdownPill
+              seconds={countdown}
+              secondary={nextLine === "secondary"}
+              autoOutcome={autoOutcome}
+              onNow={() => void placeCall(nextLine)}
+              onHold={() => setCountdown(null)}
+            />
+          ) : null}
+
           {/* Lead — stays mounted through the whole call */}
-          <View style={s.leadPanel}>
-            <View style={s.leadHeaderRow}>
-              <Title style={{ fontSize: 26, flexShrink: 1 }}>{lead.fullName || "Unnamed lead"}</Title>
-              <Pressable onPress={() => router.push(`/lead/${lead.id}`)} hitSlop={10}>
-                <Ionicons name="open-outline" size={18} color={colors.textFaint} />
-              </Pressable>
+          <LeadCard
+            lead={lead}
+            remaining={snapshot.stats.remaining}
+            status={pill}
+            paused={paused}
+            attemptNumber={attemptNumber}
+            maxAttempts={settings.maxAttempts}
+            addressBlock={addressBlock}
+            priorityOpen={priorityOpen}
+            onTogglePriority={() => setPriorityOpen((open) => !open)}
+            onOpenLead={() => router.push(`/lead/${lead.id}`)}
+            onCallPrimary={() => void placeCall("primary")}
+            onCallSecondary={() => void placeCall("secondary")}
+            onOpenMap={openMap}
+            onEmail={() => void Linking.openURL(`mailto:${lead.email}`)}
+          >
+            <View style={s.callRow}>
+              <CallTimer seconds={timerSeconds} wave={wave} />
+              <CallActionButton {...callAction} />
             </View>
 
-            {lead.company ? (
-              <Body muted style={{ marginTop: 2 }} numberOfLines={1}>
-                {lead.company}
+            {/* Why a finished call finished, or what a live one is doing. */}
+            {call ? (
+              <Body faint style={s.callNote}>
+                {callOver ? `${call.label} · ${call.detail}` : call.detail}
               </Body>
             ) : null}
 
-            <Pressable onPress={() => void placeCall("primary")} disabled={paused}>
-              <Body style={s.phone}>{lead.phoneDisplay || "No phone number"}</Body>
-            </Pressable>
-
-            {lead.phoneSecondaryDisplay ? (
-              <Pressable onPress={() => void placeCall("secondary")} disabled={paused} hitSlop={6}>
-                <Body muted style={{ fontSize: 14, marginTop: 2, ...type.tabular }}>
-                  Alt · {lead.phoneSecondaryDisplay}
-                </Body>
-              </Pressable>
-            ) : null}
-
-            {/* Where they are. Worth having in front of you mid-call, and
-              * tapping opens it in the phone's maps app for directions. */}
-            {addressBlock.length > 0 ? (
-              <Pressable onPress={openMap} hitSlop={6}>
-                <View style={s.addressRow}>
-                  <Ionicons
-                    name="location-outline"
-                    size={14}
-                    color={colors.textFaint}
-                    style={{ marginTop: 3 }}
-                  />
-                  <View style={{ flex: 1 }}>
-                    {addressBlock.map((line, i) => (
-                      <Body
-                        key={line}
-                        muted={i === 0}
-                        faint={i > 0}
-                        style={{ fontSize: 14 }}
-                        numberOfLines={2}
-                      >
-                        {line}
-                      </Body>
-                    ))}
-                  </View>
-                </View>
-              </Pressable>
-            ) : null}
-
-            {lead.email ? (
-              <Pressable onPress={() => void Linking.openURL(`mailto:${lead.email}`)}>
-                <Body muted style={{ fontSize: 14, marginTop: 2 }}>
-                  {lead.email}
-                </Body>
-              </Pressable>
-            ) : null}
-
-            <View style={s.metaRow}>
-              <StatusBadge status={lead.status} isDnc={lead.isDnc} />
-              <PriorityBadge priority={lead.priority} />
-              <AttemptBadge count={lead.attemptCount} max={settings.maxAttempts} />
-              <Body faint style={{ fontSize: 12 }}>
-                Attempt {attemptNumber} of {settings.maxAttempts}
+            {/* Why this lead is still on screen: the queue only moves on
+              * once the main number and the alternate are both spent. */}
+            {!inCall && nextReason ? (
+              <Body faint style={s.callNote}>
+                {nextReason}
+                {nextLine === "secondary" && lead.phoneSecondaryDisplay
+                  ? ` · ${lead.phoneSecondaryDisplay}`
+                  : ""}
               </Body>
-            </View>
-
-            {/* The estimate is always in view; why the queue picked this one,
-              * and the working behind the number, fold away behind the arrow
-              * so the CALL button stays where the thumb already expects it. */}
-            <Pressable
-              onPress={() => setPriorityOpen((open) => !open)}
-              style={s.pickupRow}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityState={{ expanded: priorityOpen }}
-              accessibilityHint="Shows why this lead was picked"
-            >
-              <Body muted style={{ fontSize: 13, flex: 1 }}>
-                Estimated pickup chance
-              </Body>
-              <Body style={{ fontSize: 13, fontWeight: "700", ...type.tabular }}>
-                {/* An excluded lead scores 0 only because it is held out. */}
-                {lead.priority.excluded ? "—" : `${lead.priority.score}%`}
-              </Body>
-              <Ionicons
-                name={priorityOpen ? "chevron-up" : "chevron-down"}
-                size={16}
-                color={colors.textMuted}
-              />
-            </Pressable>
-
-            {priorityOpen ? (
-              <View style={s.pickupDetails}>
-                <Body faint style={{ fontSize: 12 }}>
-                  {lead.priority.currentOutcome.label}
-                  {lead.priority.currentOutcome.source === "comment"
-                    ? " from the team notes"
-                    : lead.priority.currentOutcome.source === "call"
-                      ? " from our call"
-                      : ""}
-                </Body>
-                <Body faint style={{ fontSize: 12 }}>{lead.priority.reason}</Body>
-                <PriorityBreakdown priority={lead.priority} />
-              </View>
             ) : null}
-
-            {/* Temperature — set mid-conversation, so one tap */}
-            <View style={s.tempRow}>
-              {TEMPERATURES.map((t) => {
-                const active = lead.temperature === t;
-                return (
-                  <Pressable
-                    key={t}
-                    onPress={() => setTemperature(t)}
-                    style={[
-                      s.tempChip,
-                      active && {
-                        backgroundColor: t === "unclassified" ? colors.surfaceRaised : temperatureColor[t],
-                        borderColor: "transparent",
-                      },
-                    ]}
-                  >
-                    <Body
-                      style={{
-                        fontSize: 13,
-                        fontWeight: "600",
-                        color: active ? (t === "unclassified" ? colors.text : "#0B1220") : colors.textMuted,
-                      }}
-                    >
-                      {t === "unclassified" ? "None" : titleCase(t)}
-                    </Body>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-
-          {/* Call control */}
-          <View style={s.section}>
-            {/* Directly above the button: what anyone has already written on
-              * this lead, in full, is worth knowing in the second before
-              * dialing — including a note this app cannot interpret. */}
-            <CoworkerNotes stored={lead.coworkerNotes} imported={lead.notes} />
-
-
-            {liveAttempt || callPhase !== "idle" ? (
-              <CallProgress
-                starting={callPhase === "starting"}
-                providerStatus={snapshot?.activeAttempt?.providerStatus}
-                answeredAt={snapshot?.activeAttempt?.answeredAt}
-                endedAt={callEndedAt}
-                errorMessage={snapshot?.activeAttempt?.errorMessage}
-                elapsed={elapsed}
-                onRedial={() => void placeCall()}
-                onHangUp={() => {
-                  // The attempt stays open on purpose: the disposition bar
-                  // below is what closes it out.
-                  void getCallProvider().endCall();
-                  setCallPhase("idle");
-                  haptic(Haptics.ImpactFeedbackStyle.Medium);
-                  refresh();
-                }}
-              />
-            ) : (
-              <>
-                <Button
-                  label={
-                    paused
-                      ? "Session paused"
-                      : nextLine === "secondary"
-                        ? "CALL ALT NUMBER"
-                        : "CALL"
-                  }
-                  icon="call"
-                  size="xl"
-                  fullWidth
-                  disabled={paused || !lead.phonePrimary}
-                  onPress={() => void placeCall(nextLine)}
-                />
-                {/* Why this lead is still on screen: the queue only moves on
-                  * once the main number and the alternate are both spent. */}
-                {nextReason ? (
-                  <Body faint style={{ fontSize: 12, marginTop: spacing.sm, textAlign: "center" }}>
-                    {nextReason}
-                    {nextLine === "secondary" && lead.phoneSecondaryDisplay
-                      ? ` · ${lead.phoneSecondaryDisplay}`
-                      : ""}
-                  </Body>
-                ) : null}
-              </>
-            )}
 
             {!lead.phonePrimary ? (
               <Body style={{ color: colors.danger, fontSize: 13, marginTop: spacing.sm }}>
                 No valid phone number — skip, or fix it on the lead record.
               </Body>
             ) : null}
+          </LeadCard>
 
-            {countdown !== null ? (
-              <Card style={s.countdownCard}>
-                <View style={{ flex: 1 }}>
-                  <Body style={{ color: colors.primary, fontWeight: "600" }}>
-                    {nextLine === "secondary" ? "Alt number in " : "Next call in "}
-                    {countdown}
-                  </Body>
-                  {autoOutcome ? (
-                    <Body faint style={{ fontSize: 11 }}>
-                      Recorded {autoOutcome.replace("_", " ")} automatically
-                    </Body>
-                  ) : null}
-                </View>
-                <Button label="Now" size="sm" onPress={() => void placeCall(nextLine)} />
-                <Button label="Hold" size="sm" variant="ghost" onPress={() => setCountdown(null)} />
-              </Card>
-            ) : null}
+          {/* The result is what closes the attempt and moves the queue on. */}
+          {liveAttempt ? (
+            <DispositionCard onOutcome={handleOutcome} onSkip={skip} />
+          ) : (
+            <Pressable
+              onPress={skip}
+              style={({ pressed }) => [s.skipPill, pressed && { opacity: 0.7 }]}
+              accessibilityRole="button"
+              accessibilityLabel="Skip this lead"
+            >
+              <Ionicons name="play-skip-forward" size={16} color={colors.text} />
+              <Body style={s.skipText}>Skip</Body>
+            </Pressable>
+          )}
 
-            <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-              <Button label="Skip" icon="play-skip-forward" variant="outline" onPress={skip} style={{ flex: 1 }} />
-            </View>
-          </View>
-
-          {/* Disposition */}
-          <View style={s.section}>
-            <Label>Record the result</Label>
-            <View style={s.outcomeGrid}>
-              {OUTCOME_LIST.map((def) => {
-                const tone =
-                  def.tone === "positive" ? colors.success : def.tone === "negative" ? colors.danger : colors.textMuted;
-                return (
-                  <Pressable
-                    key={def.value}
-                    onPress={() => handleOutcome(def.value)}
-                    disabled={!liveAttempt}
-                    style={({ pressed }) => [
-                      s.outcomeChip,
-                      { borderColor: liveAttempt ? tone + "66" : colors.border },
-                      pressed && { backgroundColor: colors.surfaceRaised },
-                      !liveAttempt && { opacity: 0.35 },
-                    ]}
+          {/* Temperature — set mid-conversation, so one tap */}
+          <View style={s.tempRow}>
+            {TEMPERATURES.map((t) => {
+              const active = lead.temperature === t;
+              return (
+                <Pressable
+                  key={t}
+                  onPress={() => setTemperature(t)}
+                  style={[
+                    s.tempChip,
+                    active && {
+                      backgroundColor: t === "unclassified" ? colors.hudAvatar : temperatureColor[t],
+                      borderColor: "transparent",
+                    },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                >
+                  <Body
+                    style={{
+                      fontSize: 12,
+                      fontWeight: "700",
+                      color: active ? (t === "unclassified" ? colors.text : colors.onAccent) : colors.hudMuted,
+                    }}
                   >
-                    <Body style={{ fontSize: 13, fontWeight: "600", color: liveAttempt ? tone : colors.textFaint }}>
-                      {def.label}
-                    </Body>
-                  </Pressable>
-                );
-              })}
-            </View>
-            {!liveAttempt ? (
-              <Body faint style={{ fontSize: 12, marginTop: spacing.sm }}>
-                Place the call first — the result is what advances the queue.
-              </Body>
-            ) : null}
+                    {t === "unclassified" ? "None" : titleCase(t)}
+                  </Body>
+                </Pressable>
+              );
+            })}
           </View>
 
-          {/* Notes */}
+          {/* Notes — typed while you talk, and saved with the outcome too */}
           <View style={s.section}>
-            <Label>Notes</Label>
+            <Body style={hud.sectionTitle}>Notes</Body>
             <Input
               value={note}
               onChangeText={setNote}
               placeholder="Type while you talk…"
               multiline
-              style={{ minHeight: 76, textAlignVertical: "top", marginTop: spacing.xs }}
+              style={s.noteInput}
             />
             <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
               <Button label="Save note" variant="secondary" size="sm" onPress={saveNote} disabled={!note.trim()} />
-              <Body faint style={{ fontSize: 11, flex: 1, alignSelf: "center" }}>
+              <Body style={{ fontSize: 11, flex: 1, alignSelf: "center", color: colors.hudMuted }}>
                 Notes are also saved with the outcome.
               </Body>
             </View>
@@ -1005,40 +907,45 @@ Twilio-named modules: ${
             {notes.length > 0 ? (
               <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
                 {notes.slice(0, 4).map((n) => (
-                  <View key={n.id} style={s.noteRow}>
+                  <View key={n.id} style={hud.quietCard}>
                     <Body style={{ fontSize: 13 }}>{n.body}</Body>
-                    <Body faint style={{ fontSize: 11, marginTop: 2 }}>
-                      {formatDateTime(n.createdAt)}
-                    </Body>
+                    <Body style={s.meta}>{formatDateTime(n.createdAt)}</Body>
                   </View>
                 ))}
               </View>
             ) : null}
           </View>
 
+          {upNext.length > 0 ? <UpNextList leads={upNext} canSteer={canSteer} onPick={showLead} /> : null}
+
+          {/* What anyone has already written on this lead, in full. */}
+          <View style={[hud.quietCard, s.block, { marginTop: spacing.xl }]}>
+            <CoworkerNotes stored={lead.coworkerNotes} imported={lead.notes} />
+          </View>
+
           {/* History */}
           <View style={s.section}>
-            <Label>Call history</Label>
+            <Body style={hud.sectionTitle}>Call history</Body>
             {history.length === 0 ? (
-              <Body faint style={{ fontSize: 13, marginTop: spacing.xs }}>
+              <Body style={[s.meta, { fontSize: 13, marginTop: spacing.sm }]}>
                 No calls yet — this will be the first attempt.
               </Body>
             ) : (
-              <View style={{ marginTop: spacing.sm, gap: spacing.sm }}>
+              <View style={[hud.quietCard, { marginTop: spacing.md, gap: spacing.md }]}>
                 {history.map((attempt) => (
                   <View key={attempt.id} style={s.historyRow}>
                     <View style={s.attemptDot}>
-                      <Body style={{ fontSize: 11, fontWeight: "700", color: colors.textMuted }}>
+                      <Body style={{ fontSize: 11, fontWeight: "700", color: colors.hudMuted }}>
                         {attempt.attemptNumber}
                       </Body>
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Body style={{ fontSize: 13 }}>
+                      <Body style={{ fontSize: 14 }}>
                         {attempt.outcome
                           ? (OUTCOME_LIST.find((o) => o.value === attempt.outcome)?.label ?? attempt.outcome)
                           : "No result recorded"}
                       </Body>
-                      <Body faint style={{ fontSize: 11 }}>
+                      <Body style={s.meta}>
                         {formatDateTime(attempt.startedAt ?? attempt.createdAt)}
                         {attempt.durationSeconds ? ` · ${formatDuration(attempt.durationSeconds)}` : ""}
                       </Body>
@@ -1051,42 +958,20 @@ Twilio-named modules: ${
 
           {/* Session stats */}
           <View style={s.section}>
-            <Label>This session</Label>
-            <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-              <Stat label="Calls" value={snapshot.stats.callsMade} />
-              <Stat label="Reached" value={snapshot.stats.reached} tone="success" />
-              <Stat label="Left" value={snapshot.stats.remaining} />
+            <Body style={hud.sectionTitle}>This session</Body>
+            <View style={s.statRow}>
+              {[
+                { label: "Calls", value: snapshot.stats.callsMade, tint: colors.text },
+                { label: "Reached", value: snapshot.stats.reached, tint: colors.bubbleAccent },
+                { label: "Left", value: snapshot.stats.remaining, tint: colors.text },
+              ].map((stat) => (
+                <View key={stat.label} style={[hud.quietCard, s.statTile]}>
+                  <Body style={[s.statValue, { color: stat.tint }]}>{stat.value.toLocaleString()}</Body>
+                  <Body style={s.statLabel}>{stat.label.toUpperCase()}</Body>
+                </View>
+              ))}
             </View>
           </View>
-
-          {/* Up next */}
-          {snapshot.queue.length > 1 ? (
-            <View style={s.section}>
-              <Label>Up next</Label>
-              <View style={{ marginTop: spacing.sm }}>
-                {snapshot.queue
-                  .filter((q) => q.id !== lead.id)
-                  .slice(0, 5)
-                  .map((q, i) => (
-                    <View key={q.id} style={s.queueRow}>
-                      <Body faint style={{ fontSize: 12, width: 16 }}>
-                        {i + 1}
-                      </Body>
-                      <View style={{ flex: 1 }}>
-                        <Body style={{ fontSize: 14 }} numberOfLines={1}>
-                          {q.fullName || "Unnamed lead"}
-                        </Body>
-                        <Body faint style={{ fontSize: 11, ...type.tabular }}>
-                          {q.phoneDisplay}
-                        </Body>
-                      </View>
-                      <PriorityBadge priority={q.priority} />
-                      <AttemptBadge count={q.attemptCount} max={settings.maxAttempts} />
-                    </View>
-                  ))}
-              </View>
-            </View>
-          ) : null}
         </ScrollView>
       )}
 
@@ -1104,7 +989,7 @@ Twilio-named modules: ${
 }
 
 const s = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
+  screen: { flex: 1, backgroundColor: colors.hudBackground },
   topBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -1116,6 +1001,7 @@ const s = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   iconButton: { padding: 4 },
+  topPill: { height: 32, borderRadius: 16, paddingHorizontal: 12 },
 
   callErrorBanner: {
     flexDirection: "row",
@@ -1123,11 +1009,11 @@ const s = StyleSheet.create({
     gap: spacing.sm,
     marginHorizontal: spacing.lg,
     marginTop: spacing.md,
-    padding: spacing.md,
-    borderRadius: radius.md,
+    padding: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.danger,
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: colors.hudCard,
   },
   chosenRouteBanner: {
     flexDirection: "row",
@@ -1135,11 +1021,11 @@ const s = StyleSheet.create({
     gap: spacing.sm,
     marginHorizontal: spacing.lg,
     marginTop: spacing.md,
-    padding: spacing.md,
-    borderRadius: radius.md,
+    padding: 14,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceMuted,
+    borderColor: colors.hudBorder,
+    backgroundColor: colors.hudCard,
   },
   providerBanner: {
     flexDirection: "row",
@@ -1147,79 +1033,66 @@ const s = StyleSheet.create({
     gap: spacing.sm,
     marginHorizontal: spacing.lg,
     marginTop: spacing.md,
-    padding: spacing.md,
-    borderRadius: radius.md,
+    padding: 14,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: colors.warning,
-    backgroundColor: colors.surfaceMuted,
-  },
-  leadPanel: {
-    padding: spacing.lg,
-    backgroundColor: colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  leadHeaderRow: { flexDirection: "row", alignItems: "flex-start", gap: spacing.sm },
-  addressRow: { flexDirection: "row", alignItems: "flex-start", gap: 6, marginTop: 4 },
-  phone: {
-    fontSize: 24,
-    fontWeight: "700",
-    marginTop: spacing.md,
-    color: colors.text,
-    ...type.tabular,
-  },
-  metaRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md, flexWrap: "wrap" },
-  pickupRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md },
-  pickupDetails: { gap: spacing.xs, marginTop: spacing.xs },
-  tempRow: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.md },
-  tempChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.warningRing,
+    backgroundColor: colors.hudCard,
   },
 
-  section: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg },
+  callRow: { flexDirection: "row", alignItems: "center", gap: spacing.md },
+  callNote: { fontSize: 12, marginTop: spacing.sm, color: colors.textFaint },
 
-
-  countdownCard: {
+  skipPill: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: spacing.sm,
-    padding: spacing.sm,
-    marginTop: spacing.sm,
-    borderColor: colors.primary + "55",
-    backgroundColor: colors.primarySoft,
-  },
-
-  outcomeGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.sm },
-  outcomeChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 9,
-    borderRadius: radius.md,
+    height: 44,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    borderRadius: 22,
     borderWidth: 1,
-    backgroundColor: colors.surface,
+    borderColor: colors.hudLightBorder,
+  },
+  skipText: { fontSize: 15, fontWeight: "600" },
+
+  tempRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginHorizontal: spacing.lg, marginTop: spacing.lg },
+  tempChip: {
+    paddingHorizontal: 12,
+    height: 30,
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.hudBorder,
+    backgroundColor: colors.hudCard,
   },
 
-  noteRow: { backgroundColor: colors.surfaceMuted, borderRadius: radius.md, padding: spacing.sm },
+  block: { marginHorizontal: spacing.lg, marginTop: spacing.md, paddingBottom: 2 },
+  section: { paddingHorizontal: spacing.lg, paddingTop: spacing.xl },
+
+  noteInput: {
+    minHeight: 76,
+    textAlignVertical: "top",
+    marginTop: spacing.md,
+    backgroundColor: colors.hudCard,
+    borderColor: colors.hudBorder,
+    borderRadius: 14,
+  },
+  meta: { fontSize: 11, marginTop: 2, color: colors.hudMuted },
 
   historyRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   attemptDot: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: colors.surfaceMuted,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: colors.hudAvatar,
     alignItems: "center",
     justifyContent: "center",
   },
 
-  queueRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    paddingVertical: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-  },
+  statRow: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.md },
+  statTile: { flex: 1, alignItems: "center" },
+  statValue: { fontSize: 24, fontWeight: "800", ...type.tabular },
+  statLabel: { fontSize: 11, fontWeight: "700", letterSpacing: 1.5, color: colors.hudMuted, marginTop: 2 },
 });

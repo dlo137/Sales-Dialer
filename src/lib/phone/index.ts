@@ -1,4 +1,5 @@
 import {
+  AsYouType,
   parsePhoneNumberFromString,
   type CountryCode,
   type PhoneNumber,
@@ -121,7 +122,17 @@ export function formatPhoneForDisplay(e164: string | null | undefined, fallback?
   return parsed.formatNational() || parsed.formatInternational() || e164;
 }
 
-/** Digits only — handy for search matching against messy user input. */
+/**
+ * Format a number while it is still being typed: "4075" reads "(407) 5",
+ * "+4420" reads "+44 20". Keypad symbols (* and #) aren't phone numbers, so
+ * input carrying them comes back as typed.
+ */
+export function formatAsYouType(input: string, region: CountryCode = defaultRegion): string {
+  if (!input || /[*#]/.test(input)) return input;
+  return new AsYouType(region).input(input);
+}
+
+/** Digits only— handy for search matching against messy user input. */
 export function phoneSearchKey(input: string): string {
   return input.replace(/\D/g, "");
 }

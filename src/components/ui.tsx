@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import type { ReactNode } from "react";
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -61,8 +62,8 @@ export function Label({ children, style }: { children: ReactNode; style?: StyleP
 
 /* ---------------------------------------------------------------- Button -- */
 
-type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger" | "success";
-type ButtonSize = "sm" | "md" | "lg" | "xl";
+type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger" | "success" | "accent";
+type ButtonSize = "sm" | "md" | "lg" | "xl" | "pill";
 
 export function Button({
   label,
@@ -74,6 +75,7 @@ export function Button({
   loading,
   style,
   fullWidth,
+  glow,
 }: {
   label: string;
   onPress?: () => void;
@@ -84,12 +86,18 @@ export function Button({
   loading?: boolean;
   style?: StyleProp<ViewStyle>;
   fullWidth?: boolean;
+  /**
+   * A fully rounded pill with a soft accent glow, as on the dial pad and the
+   * empty states. Off by default, so no existing button changes.
+   */
+  glow?: boolean;
 }) {
   const v = buttonVariants[variant];
   const sz = buttonSizes[size];
   const isDisabled = disabled || loading;
+  const glowing = glow && !isDisabled;
 
-  return (
+  const button = (
     <Pressable
       onPress={onPress}
       disabled={isDisabled}
@@ -97,6 +105,8 @@ export function Button({
         s.button,
         { backgroundColor: v.bg, borderColor: v.border, height: sz.height, paddingHorizontal: sz.px },
         fullWidth && { alignSelf: "stretch" },
+        glow && { borderRadius: sz.height / 2 },
+        glowing && Platform.OS === "ios" && s.buttonGlowIos,
         pressed && !isDisabled && { opacity: 0.75 },
         isDisabled && { opacity: 0.4 },
         style,
@@ -107,8 +117,20 @@ export function Button({
       ) : icon ? (
         <Ionicons name={icon} size={sz.icon} color={v.fg} />
       ) : null}
-      <Text style={[s.buttonLabel, { color: v.fg, fontSize: sz.font }]}>{label}</Text>
+      <Text style={[s.buttonLabel, glow && { fontWeight: "700" }, { color: v.fg, fontSize: sz.font }]}>
+        {label}
+      </Text>
     </Pressable>
+  );
+
+  if (!glowing || Platform.OS !== "android") return button;
+
+  // Android shadows can't be coloured, so a translucent ring stands in.
+  return (
+    <View style={fullWidth && { alignSelf: "stretch" }}>
+      <View pointerEvents="none" style={[s.buttonGlowAndroid, { borderRadius: sz.height }]} />
+      {button}
+    </View>
   );
 }
 
@@ -119,6 +141,7 @@ const buttonVariants: Record<ButtonVariant, { bg: string; fg: string; border: st
   ghost: { bg: "transparent", fg: colors.textMuted, border: "transparent" },
   danger: { bg: colors.danger, fg: "#FFFFFF", border: "transparent" },
   success: { bg: colors.success, fg: "#08120C", border: "transparent" },
+  accent: { bg: colors.bubbleAccent, fg: colors.onAccent, border: "transparent" },
 };
 
 const buttonSizes: Record<ButtonSize, { height: number; px: number; font: number; icon: number }> = {
@@ -126,6 +149,7 @@ const buttonSizes: Record<ButtonSize, { height: number; px: number; font: number
   md: { height: 44, px: 16, font: 15, icon: 18 },
   lg: { height: 52, px: 20, font: 16, icon: 20 },
   xl: { height: 68, px: 24, font: 20, icon: 26 },
+  pill: { height: 48, px: 24, font: 18, icon: 20 },
 };
 
 /* ------------------------------------------------------------------ Card -- */
@@ -266,30 +290,9 @@ export function Stat({
 
 /* ------------------------------------------------------------ EmptyState -- */
 
-export function EmptyState({
-  icon,
-  title,
-  description,
-  action,
-}: {
-  icon?: keyof typeof Ionicons.glyphMap;
-  title: string;
-  description?: string;
-  action?: ReactNode;
-}) {
-  return (
-    <View style={s.empty}>
-      {icon ? (
-        <View style={s.emptyIcon}>
-          <Ionicons name={icon} size={22} color={colors.textFaint} />
-        </View>
-      ) : null}
-      <Text style={s.emptyTitle}>{title}</Text>
-      {description ? <Text style={s.emptyDescription}>{description}</Text> : null}
-      {action ? <View style={{ marginTop: spacing.lg }}>{action}</View> : null}
-    </View>
-  );
-}
+// Lives in its own file for its animation and SVG; re-exported so imports don't change.
+export { EmptyState } from "./EmptyState";
+export { GlowCard } from "./GlowCard";
 
 /* -------------------------------------------------------------- Progress -- */
 
@@ -337,6 +340,20 @@ const s = StyleSheet.create({
     borderWidth: 1,
   },
   buttonLabel: { fontWeight: "600" },
+  buttonGlowIos: {
+    shadowColor: colors.bubbleAccent,
+    shadowOpacity: 0.4,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 0 },
+  },
+  buttonGlowAndroid: {
+    position: "absolute",
+    top: -5,
+    bottom: -5,
+    left: -5,
+    right: -5,
+    backgroundColor: colors.bubbleGlowAndroid,
+  },
 
   card: {
     backgroundColor: colors.surface,
@@ -379,24 +396,6 @@ const s = StyleSheet.create({
   statLabel: { color: colors.textFaint, fontSize: 10, fontWeight: "600", letterSpacing: 0.5 },
   statValue: { fontSize: 20, fontWeight: "700", marginTop: 2, ...type.tabular },
 
-  empty: { alignItems: "center", justifyContent: "center", paddingVertical: 48, paddingHorizontal: 24 },
-  emptyIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: colors.surfaceMuted,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: spacing.md,
-  },
-  emptyTitle: { color: colors.text, fontSize: 15, fontWeight: "600", textAlign: "center" },
-  emptyDescription: {
-    color: colors.textMuted,
-    fontSize: 13,
-    textAlign: "center",
-    marginTop: 4,
-    lineHeight: 19,
-  },
 
   progressTrack: {
     height: 5,

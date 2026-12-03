@@ -3,18 +3,17 @@ import * as Sharing from "expo-sharing";
 import { Directory, File, Paths } from "expo-file-system";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { Alert, FlatList, Pressable, StyleSheet, View } from "react-native";
+import { Alert, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { hud } from "@/components/dialer/surfaces";
+import { Pill } from "@/components/Pill";
 import {
   AttemptBadge,
-  PriorityBadge,
-  Badge,
-  Body,
   Button,
-  Divider,
   EmptyState,
+  GlowCard,
   Input,
-  ProgressBar,
+  PriorityBadge,
   StatusBadge,
   TemperatureDot,
 } from "@/components/ui";
@@ -28,6 +27,7 @@ import { deleteList, duplicateList, getListWithStats, updateList } from "@/servi
 import { exportCallHistoryCsv, exportFilename, exportListToCsv } from "@/services/export";
 import { moveToNextLead, startOrResumeSession } from "@/services/sessions";
 import { getSettings } from "@/services/settings";
+import { BUCKET_LABELS, isLeadBucket, type LeadBucket } from "@/lib/dialing/buckets";
 import { DEFAULT_LEAD_QUERY, FILTER_LABELS, LEAD_FILTERS, type LeadFilter } from "@/services/types";
 import { colors, priorityColor, radius, spacing, type } from "@/theme";
 
@@ -59,12 +59,16 @@ function noteLine(lead: LeadRow): string {
 }
 
 export default function ListScreen() {
-  const { id: raw } = useLocalSearchParams<{ id: string }>();
-  const listId = Number(raw);
+  const params = useLocalSearchParams<{ id: string; bucket?: string; filter?: string }>();
+  const listId = Number(params.id);
   const insets = useSafeAreaInsets();
 
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<LeadFilter>("all");
+  // Both can arrive from the home screen's outcome bubbles.
+  const [filter, setFilter] = useState<LeadFilter>(() =>
+    (LEAD_FILTERS as readonly string[]).includes(params.filter ?? "") ? (params.filter as LeadFilter) : "all",
+  );
+  const [bucket, setBucket] = useState<LeadBucket | null>(() => (isLeadBucket(params.bucket) ? params.bucket : null));
   const [page, setPage] = useState(1);
   /** Cities being shown. Empty means all of them. */
   const [cities, setCities] = useState<string[]>([]);
@@ -79,12 +83,13 @@ export default function ListScreen() {
         ...DEFAULT_LEAD_QUERY,
         search,
         filter,
+        bucket,
         cities,
         page,
         pageSize: 50,
       }),
     }),
-    [listId, search, filter, cities, page],
+    [listId, search, filter, bucket, cities, page],
   );
 
   const { list, settings, page: leadPage, cityOptions } = data;
@@ -114,7 +119,7 @@ export default function ListScreen() {
       const file = new File(dir, exportFilename(list!.name, kind));
       if (file.exists) file.delete();
       file.create();
-      file.write(csv);
+      await file.write(csv);
 
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(file.uri, { mimeType: "text/csv", UTI: "public.comma-separated-values-text" });
@@ -178,74 +183,22 @@ export default function ListScreen() {
     ]);
   }
 
+  const filtered = Boolean(search) || filter !== "all";
+
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1, backgroundColor: colors.hudBackground }}>
       <Stack.Screen
         options={{
           title: list.name,
+          headerStyle: { backgroundColor: colors.hudBackground },
+          contentStyle: { backgroundColor: colors.hudBackground },
           headerRight: () => (
-            <Pressable onPress={showActions} hitSlop={12}>
+            <Pressable onPress={showActions} hitSlop={12} accessibilityRole="button" accessibilityLabel="List actions">
               <Ionicons name="ellipsis-horizontal" size={20} color={colors.text} />
             </Pressable>
           ),
         }}
       />
-
-      {/* Progress + primary action */}
-      <View style={s.header}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
-          <Badge label={pluralize(list.totalLeads, "lead")} />
-          <Badge
-            label={`${list.remaining} remaining`}
-            fg={list.remaining ? colors.primary : colors.success}
-            bg={list.remaining ? colors.primarySoft : colors.successSoft}
-          />
-          <Body faint style={{ fontSize: 12, marginLeft: "auto" }}>
-            {list.completionPct}%
-          </Body>
-        </View>
-        <ProgressBar value={list.completionPct} style={{ marginTop: spacing.sm }} />
-
-        {/* City filter
-          *
-          * Sits above Start Dialing because it changes what dialing will do:
-          * the chosen cities are saved onto the session, so the queue works
-          * through exactly the subset shown here.
-          */}
-        {cityOptions.length > 1 ? (
-          <Pressable onPress={() => setCityPickerOpen(true)} style={s.cityButton}>
-            <Ionicons name="location-outline" size={16} color={colors.primary} />
-            <Body style={{ flex: 1, fontSize: 14, fontWeight: "600" }} numberOfLines={1}>
-              {cities.length === 0
-                ? `All cities (${cityOptions.length.toLocaleString()})`
-                : cities.length === 1
-                  ? (cities[0] || "No city")
-                  : `${cities.length.toLocaleString()} cities`}
-            </Body>
-            {cities.length > 0 ? (
-              <Pressable
-                onPress={() => {
-                  setCities([]);
-                  setPage(1);
-                }}
-                hitSlop={10}
-              >
-                <Ionicons name="close-circle" size={18} color={colors.textFaint} />
-              </Pressable>
-            ) : null}
-            <Ionicons name="chevron-down" size={16} color={colors.textFaint} />
-          </Pressable>
-        ) : null}
-
-        <Button
-          label={list.remaining === 0 ? "List finished" : "Start Dialing"}
-          icon={list.remaining === 0 ? "checkmark-circle" : "call"}
-          onPress={startDialing}
-          disabled={list.remaining === 0}
-          fullWidth
-          style={{ marginTop: spacing.md }}
-        />
-      </View>
 
       <CityFilterModal
         visible={cityPickerOpen}
@@ -260,65 +213,164 @@ export default function ListScreen() {
         }}
       />
 
-      {/* Search + filters */}
-      <View style={s.controls}>
-        <Input
-          value={search}
-          onChangeText={(v) => {
-            setSearch(v);
-            setPage(1);
-          }}
-          placeholder="Search name, phone, company, email"
-          autoCorrect={false}
-        />
-        <FlatList
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          data={LEAD_FILTERS}
-          keyExtractor={(f) => f}
-          contentContainerStyle={{ gap: spacing.sm, paddingVertical: spacing.sm }}
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => {
-                setFilter(item);
-                setPage(1);
-              }}
-              style={[s.filterChip, filter === item && { backgroundColor: colors.primary, borderColor: "transparent" }]}
-            >
-              <Body
-                style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: filter === item ? colors.onPrimary : colors.textMuted,
-                }}
-              >
-                {FILTER_LABELS[item]}
-              </Body>
-            </Pressable>
-          )}
-        />
-      </View>
-
-      <Divider />
-
-      {/* Leads */}
+      {/* Leads, with the progress card, search and filters scrolling above them */}
       <FlatList
         data={leadPage.rows}
         keyExtractor={(lead) => String(lead.id)}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xxl }}
-        ItemSeparatorComponent={() => <Divider />}
+        ItemSeparatorComponent={() => <View style={{ height: spacing.sm }} />}
+        ListHeaderComponent={
+          <>
+            {/* Progress + primary action */}
+            <GlowCard radius={22} style={s.hero} contentStyle={{ padding: 18 }}>
+              <View style={s.heroTop}>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.heroNumber}>{list.uncalled.toLocaleString()}</Text>
+                  <Text style={s.heroCaption}>
+                    {list.remaining === 0
+                      ? "all done"
+                      : list.uncalled === 0
+                        ? `all called · ${list.remaining.toLocaleString()} to retry`
+                        : "left to call"}{" "}
+                    · {pluralize(list.totalLeads, "lead")}
+                  </Text>
+                </View>
+                <Text style={[s.heroPct, list.remaining === 0 && { color: colors.success }]}>
+                  {list.calledPct}%
+                </Text>
+              </View>
+
+              <View
+                style={s.track}
+                accessible
+                accessibilityRole="progressbar"
+                accessibilityValue={{ min: 0, max: 100, now: list.calledPct }}
+              >
+                <View style={[s.fill, { width: `${Math.min(100, Math.max(0, list.calledPct))}%` }]} />
+              </View>
+
+              {/* City filter
+                *
+                * Sits above Start Dialing because it changes what dialing will do:
+                * the chosen cities are saved onto the session, so the queue works
+                * through exactly the subset shown here.
+                */}
+              {cityOptions.length > 1 ? (
+                <Pressable
+                  onPress={() => setCityPickerOpen(true)}
+                  style={({ pressed }) => [s.cityButton, pressed && { opacity: 0.75 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Choose cities"
+                >
+                  <Ionicons name="location-outline" size={16} color={colors.bubbleAccent} />
+                  <Text style={s.cityText} numberOfLines={1}>
+                    {cities.length === 0
+                      ? `All cities (${cityOptions.length.toLocaleString()})`
+                      : cities.length === 1
+                        ? (cities[0] || "No city")
+                        : `${cities.length.toLocaleString()} cities`}
+                  </Text>
+                  {cities.length > 0 ? (
+                    <Pressable
+                      onPress={() => {
+                        setCities([]);
+                        setPage(1);
+                      }}
+                      hitSlop={10}
+                      accessibilityRole="button"
+                      accessibilityLabel="Show all cities"
+                    >
+                      <Ionicons name="close-circle" size={18} color={colors.hudMuted} />
+                    </Pressable>
+                  ) : null}
+                  <Ionicons name="chevron-down" size={16} color={colors.hudMuted} />
+                </Pressable>
+              ) : null}
+
+              <Button
+                label={list.remaining === 0 ? "List finished" : "Start Dialing"}
+                icon={list.remaining === 0 ? "checkmark-circle" : "call"}
+                variant="accent"
+                size="pill"
+                glow
+                onPress={startDialing}
+                disabled={list.remaining === 0}
+                fullWidth
+                style={{ marginTop: spacing.lg }}
+              />
+            </GlowCard>
+
+            {/* Search + filters */}
+            <View style={s.controls}>
+              <View style={s.searchWrap}>
+                <Ionicons name="search" size={16} color={colors.hudMuted} style={s.searchIcon} />
+                <Input
+                  value={search}
+                  onChangeText={(v) => {
+                    setSearch(v);
+                    setPage(1);
+                  }}
+                  placeholder="Search name, phone, company, email"
+                  placeholderTextColor={colors.textFaint}
+                  autoCorrect={false}
+                  style={s.search}
+                />
+              </View>
+
+              {bucket ? (
+                <Pressable
+                  onPress={() => {
+                    setBucket(null);
+                    setPage(1);
+                  }}
+                  style={[s.chip, s.chipActive, s.outcomeChip]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Showing ${BUCKET_LABELS[bucket]} leads only. Tap to clear.`}
+                >
+                  <Text style={[s.chipText, { color: colors.bubbleAccent }]}>Showing: {BUCKET_LABELS[bucket]}</Text>
+                  <Ionicons name="close-circle" size={14} color={colors.bubbleAccent} />
+                </Pressable>
+              ) : null}
+
+              <FlatList
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                data={LEAD_FILTERS}
+                keyExtractor={(f) => f}
+                contentContainerStyle={{ gap: spacing.sm, paddingVertical: spacing.md }}
+                renderItem={({ item }) => {
+                  const active = filter === item;
+                  return (
+                    <Pressable
+                      onPress={() => {
+                        setFilter(item);
+                        setPage(1);
+                      }}
+                      style={[s.chip, active && s.chipActive]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text style={[s.chipText, active && { color: colors.bubbleAccent }]}>{FILTER_LABELS[item]}</Text>
+                    </Pressable>
+                  );
+                }}
+              />
+
+              <Text style={s.count}>
+                {pluralize(leadPage.total, filtered || bucket ? "match" : "lead", filtered || bucket ? "matches" : "leads")}
+              </Text>
+            </View>
+          </>
+        }
         ListEmptyComponent={
           <EmptyState
             icon="search-outline"
-            title={search || filter !== "all" ? "No matching leads" : "No leads yet"}
-            description={
-              search || filter !== "all"
-                ? "Try a different search or filter."
-                : "Import a spreadsheet or photograph a lead sheet."
-            }
+            title={filtered ? "No matching leads" : "No leads yet"}
+            description={filtered ? "Try a different search or filter." : "Import a spreadsheet or photograph a lead sheet."}
             action={
-              search || filter !== "all" ? undefined : (
-                <Button label="Import leads" icon="cloud-upload" onPress={() => router.push("/import")} />
+              filtered ? undefined : (
+                <Button label="Import leads" icon="cloud-upload" variant="accent" size="pill" glow onPress={() => router.push("/import")} />
               )
             }
           />
@@ -326,71 +378,67 @@ export default function ListScreen() {
         ListFooterComponent={
           leadPage.totalPages > 1 ? (
             <View style={s.pager}>
-              <Button
+              <Pill
                 label="Previous"
-                variant="outline"
-                size="sm"
+                icon="chevron-back"
                 disabled={leadPage.page <= 1}
                 onPress={() => setPage((p) => Math.max(1, p - 1))}
               />
-              <Body faint style={{ fontSize: 12, ...type.tabular }}>
+              <Text style={s.pageText}>
                 Page {leadPage.page} of {leadPage.totalPages}
-              </Body>
-              <Button
+              </Text>
+              <Pill
                 label="Next"
-                variant="outline"
-                size="sm"
                 disabled={leadPage.page >= leadPage.totalPages}
                 onPress={() => setPage((p) => p + 1)}
               />
             </View>
-          ) : null
+          ) : undefined
         }
         renderItem={({ item: lead }) => {
           const notes = noteLine(lead);
           const tint = ROW_TINT[lead.priority.tier];
 
           return (
-          <Pressable
-            onPress={() => router.push(`/lead/${lead.id}`)}
-            style={({ pressed }) => [
-              s.leadRow,
-              tint && { backgroundColor: tint.bg, borderLeftColor: tint.edge },
-              pressed && { backgroundColor: colors.surfaceMuted },
-            ]}
-          >
-            <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <TemperatureDot temperature={lead.temperature} />
-                <Body style={{ fontWeight: "600", flexShrink: 1 }} numberOfLines={1}>
-                  {lead.fullName || "Unnamed lead"}
-                </Body>
+            <Pressable
+              onPress={() => router.push(`/lead/${lead.id}`)}
+              style={({ pressed }) => [
+                hud.quietCard,
+                s.leadRow,
+                tint && { borderLeftColor: tint.edge },
+                pressed && { opacity: 0.75 },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={lead.fullName || "Unnamed lead"}
+            >
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <TemperatureDot temperature={lead.temperature} />
+                  <Text style={s.leadName} numberOfLines={1}>
+                    {lead.fullName || "Unnamed lead"}
+                  </Text>
+                </View>
+                <Text style={s.leadPhone} numberOfLines={1}>
+                  {lead.phoneDisplay || "No valid number"}
+                  {lead.company ? ` · ${lead.company}` : ""}
+                </Text>
+                {lead.lastCallAt ? <Text style={s.leadMeta}>Last call {formatRelative(lead.lastCallAt)}</Text> : null}
+                {/* What was written on the lead, as written. The priority badge
+                  * beside it is this app's reading of the same words; the words
+                  * themselves are what a person scanning the list needs. */}
+                {notes ? (
+                  <Text style={s.leadMeta} numberOfLines={1}>
+                    {notes}
+                  </Text>
+                ) : null}
               </View>
-              <Body faint style={{ fontSize: 12, marginTop: 2, ...type.tabular }} numberOfLines={1}>
-                {lead.phoneDisplay || "No valid number"}
-                {lead.company ? ` · ${lead.company}` : ""}
-              </Body>
-              {lead.lastCallAt ? (
-                <Body faint style={{ fontSize: 11, marginTop: 1 }}>
-                  Last call {formatRelative(lead.lastCallAt)}
-                </Body>
-              ) : null}
-              {/* What was written on the lead, as written. The priority badge
-                * beside it is this app's reading of the same words; the words
-                * themselves are what a person scanning the list needs. */}
-              {notes ? (
-                <Body faint style={{ fontSize: 11, marginTop: 1 }} numberOfLines={1}>
-                  {notes}
-                </Body>
-              ) : null}
-            </View>
 
-            <View style={{ alignItems: "flex-end", gap: 4 }}>
-              <StatusBadge status={lead.status} isDnc={lead.isDnc} />
-              <PriorityBadge priority={lead.priority} />
-              <AttemptBadge count={lead.attemptCount} max={settings.maxAttempts} />
-            </View>
-          </Pressable>
+              <View style={{ alignItems: "flex-end", gap: 4 }}>
+                <StatusBadge status={lead.status} isDnc={lead.isDnc} />
+                <PriorityBadge priority={lead.priority} />
+                <AttemptBadge count={lead.attemptCount} max={settings.maxAttempts} />
+              </View>
+            </Pressable>
           );
         }}
       />
@@ -399,48 +447,69 @@ export default function ListScreen() {
 }
 
 const s = StyleSheet.create({
-  header: {
-    padding: spacing.lg,
-    backgroundColor: colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  controls: { paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  hero: { marginHorizontal: spacing.lg, marginTop: spacing.lg },
+  heroTop: { flexDirection: "row", alignItems: "flex-end", gap: spacing.md },
+  heroNumber: { color: colors.text, fontSize: 40, fontWeight: "900", lineHeight: 44, ...type.tabular },
+  heroCaption: { color: colors.hudMuted, fontSize: 14, marginTop: 2 },
+  heroPct: { color: colors.bubbleAccent, fontSize: 22, fontWeight: "800", ...type.tabular },
+  track: { height: 4, borderRadius: 2, backgroundColor: colors.hudTrack, marginTop: spacing.md, overflow: "hidden" },
+  fill: { height: 4, borderRadius: 2, backgroundColor: colors.bubbleAccent },
+
   cityButton: {
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
-    marginTop: spacing.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 10,
-    borderRadius: radius.md,
+    marginTop: spacing.lg,
+    paddingHorizontal: 14,
+    height: 44,
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceMuted,
+    borderColor: colors.hudBorder,
+    backgroundColor: colors.hudBackground,
   },
-  filterChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
+  cityText: { flex: 1, color: colors.text, fontSize: 14, fontWeight: "600" },
+
+  controls: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg },
+  searchWrap: { justifyContent: "center" },
+  searchIcon: { position: "absolute", left: 14, zIndex: 1 },
+  search: {
+    paddingLeft: 38,
+    backgroundColor: colors.hudCard,
+    borderColor: colors.hudBorder,
+    borderRadius: 22,
+  },
+
+  chip: {
+    height: 32,
+    justifyContent: "center",
+    paddingHorizontal: 14,
     borderRadius: radius.pill,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceMuted,
+    borderColor: colors.hudBorder,
   },
+  chipActive: { borderColor: colors.accentRing, backgroundColor: colors.keyGhostFill },
+  chipText: { color: colors.hudMuted, fontSize: 13, fontWeight: "600" },
+  outcomeChip: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: spacing.xs, marginTop: spacing.md },
+  count: { ...hud.capsLabel, fontSize: 11, marginBottom: spacing.sm },
+
   leadRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    // On every row, transparent unless tinted, so a tinted row's text lines
-    // up with its neighbours'.
+    marginHorizontal: spacing.lg,
+    // On every row, the same width as the tinted edge, so text lines up.
     borderLeftWidth: 3,
-    borderLeftColor: "transparent",
+    borderLeftColor: colors.hudBorder,
   },
+  leadName: { flexShrink: 1, color: colors.text, fontSize: 16, fontWeight: "600" },
+  leadPhone: { color: colors.hudMuted, fontSize: 13, marginTop: 3, ...type.tabular },
+  leadMeta: { color: colors.textFaint, fontSize: 12, marginTop: 2 },
+
   pager: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     padding: spacing.lg,
   },
+  pageText: { color: colors.hudMuted, fontSize: 13, ...type.tabular },
 });

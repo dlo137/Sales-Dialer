@@ -34,6 +34,59 @@ export const colors = {
   hot: "#F0605F",
   warm: "#E8A33D",
   cold: "#4FB3E8",
+
+  /* Home screen outcome bubbles. */
+  bubbleAccent: "#22C3F5",
+  /** Ring on low-emphasis bubbles. */
+  bubbleAccentDim: "rgba(34,195,245,0.45)",
+  /** The faint inner ring, a few points inside the main one. */
+  bubbleAccentFaint: "rgba(34,195,245,0.16)",
+  /** Translucent rings that stand in for a coloured glow on Android. */
+  bubbleGlowAndroid: "rgba(34,195,245,0.14)",
+  bubbleFillCenter: "#13233A",
+  /** Slightly lighter centre for the emphasised (Booked) bubble. */
+  bubbleFillCenterLit: "#1B3452",
+  bubbleFillEdge: "#04080F",
+  bubbleLabel: "#C9D6E3",
+
+  /* Dial pad. The ring and fill reuse the bubble accent and fill colours. */
+  /** Top-left of a key's diagonal fill. */
+  keyFillTop: "#132A45",
+  /** Bottom-right of a key's diagonal fill. */
+  keyFillBottom: "#050A12",
+  /** Laid over a key while it's held, to brighten the fill. */
+  keyPressHighlight: "rgba(34,195,245,0.12)",
+  keyLetters: "#9FB0C3",
+  /** Faint fill inside the backspace ring. */
+  keyGhostFill: "rgba(34,195,245,0.08)",
+  /* Glow cards and status pills. Card fill runs keyFillTop -> emptyBadgeEdge. */
+  /** Accent at about 70%, for pill borders. */
+  accentRing: "rgba(34,195,245,0.7)",
+  /** Warning at about 70% and 8%, for the "Due now" pill. */
+  warningRing: "rgba(232,163,61,0.7)",
+  warningFaint: "rgba(232,163,61,0.08)",
+  /** Blue-grey for small uppercase section labels. */
+  sectionLabel: "#9FB0C3",
+
+  /* Power dialer ("HUD") screen. */
+  hudBackground: "#070F1A",
+  /** Secondary text on the HUD screens. */
+  hudMuted: "#8FA3B8",
+  /** Quiet cards (up next rows, notes, history): no glow. */
+  hudCard: "#0B1729",
+  hudBorder: "#1C2C44",
+  /** Neutral outcome pills: a light hairline. */
+  hudLightBorder: "rgba(201,214,227,0.38)",
+  hudAvatar: "#16263D",
+  /** Empty part of a progress bar. */
+  hudTrack: "#15233A",
+
+  /* Empty-state icon badge. */
+  emptyBadgeCenter: "#13294A",
+  emptyBadgeEdge: "#0A1426",
+
+  /** Text and icon on an accent-filled button. */
+  onAccent: "#04121F",
 } as const;
 
 export const spacing = {
