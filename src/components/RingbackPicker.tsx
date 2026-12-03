@@ -28,7 +28,8 @@ const ICONS: Record<RingbackSound, keyof typeof Ionicons.glyphMap> = {
   rap: "musical-notes-outline",
 };
 
-const CHOICES: RingbackSound[] = ["ring", "rap"];
+/** The rap playlist was taken off the menu; only the plain ring is offered. */
+const CHOICES: RingbackSound[] = ["ring"];
 
 export function RingbackPicker({
   value,

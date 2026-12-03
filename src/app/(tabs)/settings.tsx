@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
@@ -12,7 +12,6 @@ import { formatPhoneForDisplay } from "@/lib/phone";
 import { useQuery } from "@/lib/use-query";
 import { describeCallProvider } from "@/lib/calling";
 import { switchRingback, type RingbackSound } from "@/lib/calling/ringtone";
-import { getApiKey, setApiKey } from "@/services/ocr";
 import { getSettings, updateSettings, type AppSettings } from "@/services/settings";
 import { listSuppressed, suppressPhone, unsuppressPhone } from "@/services/suppression";
 import { colors, spacing, type } from "@/theme";
@@ -29,13 +28,7 @@ export default function SettingsScreen() {
 
   const { settings, suppressed, callProvider } = data;
 
-  const [apiKey, setKeyValue] = useState("");
-  const [keySaved, setKeySaved] = useState(false);
   const [newNumber, setNewNumber] = useState("");
-
-  useEffect(() => {
-    void getApiKey().then((key) => setKeySaved(Boolean(key)));
-  }, []);
 
   function set<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
     updateSettings({ [key]: value } as Partial<AppSettings>);
@@ -58,18 +51,6 @@ export default function SettingsScreen() {
     const current = Number(settings[key]);
     const next = Math.min(max, Math.max(min, current + delta));
     set(key, next as AppSettings[typeof key]);
-  }
-
-  async function saveKey() {
-    await setApiKey(apiKey);
-    setKeySaved(Boolean(apiKey.trim()));
-    setKeyValue("");
-    Alert.alert(
-      apiKey.trim() ? "Key saved" : "Key removed",
-      apiKey.trim()
-        ? "Stored in this device's keychain. Picture import is now available."
-        : "Picture import is now disabled. Spreadsheet import still works.",
-    );
   }
 
   function block() {
@@ -156,8 +137,7 @@ export default function SettingsScreen() {
           <RingbackPicker value={settings.ringbackSound} onChange={setRingback} style={s.picker} />
         </View>
         <Text style={s.hint}>
-          What you hear waiting for someone to pick up. The rap playlist runs one track into the
-          next and starts over at the end. Only you hear it — it is never sent down the call.
+          What you hear waiting for someone to pick up. Only you hear it — it is never sent down the call.
           {callProvider.inApp
             ? ""
             : settings.dialWith === "phone"
@@ -220,51 +200,6 @@ export default function SettingsScreen() {
           maxLength={2}
           style={[s.input, { marginTop: spacing.md, width: 90, textAlign: "center", ...type.tabular }]}
         />
-      </Section>
-
-      <Section title="CALLING">
-        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: spacing.sm }}>
-          <Ionicons name="call-outline" size={18} color={colors.bubbleAccent} style={{ marginTop: 1 }} />
-          <Text style={[s.body, { flex: 1 }]}>
-            Calls go through your phone&apos;s own dialer — your number, your minutes, no account
-            needed. Record the result when you come back and the two-attempt rule takes over.
-          </Text>
-        </View>
-      </Section>
-
-      <Section title="PICTURE IMPORT">
-        <Text style={s.body}>
-          {keySaved
-            ? "A key is saved on this device. You can photograph a lead sheet and it will be read into an editable preview."
-            : "Optional. Add a Claude API key to read leads from photos and screenshots. Spreadsheet import works without one."}
-        </Text>
-
-        <Input
-          value={apiKey}
-          onChangeText={setKeyValue}
-          placeholder={keySaved ? "Enter a new key to replace it" : "sk-ant-…"}
-          placeholderTextColor={colors.textFaint}
-          secureTextEntry
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={[s.input, { marginTop: spacing.md }]}
-        />
-        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.md }}>
-          <Pill label="Save key" icon="key-outline" tone="accent" onPress={() => void saveKey()} disabled={!apiKey.trim()} />
-          {keySaved ? (
-            <Pill
-              label="Remove"
-              tone="danger"
-              onPress={() => {
-                setKeyValue("");
-                void setApiKey("").then(() => setKeySaved(false));
-              }}
-            />
-          ) : null}
-        </View>
-        <Text style={[s.hint, { fontSize: 11 }]}>
-          Stored in this device&apos;s secure keychain — never bundled into the app.
-        </Text>
       </Section>
 
       <Section title="DO NOT CALL LIST">

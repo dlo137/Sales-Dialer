@@ -206,7 +206,7 @@ describe("dialing mode", () => {
 
   it("reaches a session that was already open", () => {
     const first = startOrResumeSession(listId);
-    expect(first.dialingMode).toBe("manual");
+    expect(first.dialingMode).toBe(DEFAULT_SETTINGS.dialingMode);
 
     updateSettings({ dialingMode: "continuous" });
     const resumed = startOrResumeSession(listId);

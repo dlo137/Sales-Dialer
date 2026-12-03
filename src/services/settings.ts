@@ -1,4 +1,4 @@
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { settings } from "@/db/schema";
 import { DEFAULT_MAX_ATTEMPTS } from "@/lib/dialing/rules";
@@ -50,11 +50,11 @@ export type AppSettings = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   maxAttempts: DEFAULT_MAX_ATTEMPTS,
-  betweenCallDelay: 5,
-  dialingMode: "manual",
+  betweenCallDelay: 2,
+  dialingMode: "fast",
   shuffleEnabled: false,
   explorationEnabled: true,
-  fastModeDelay: 2,
+  fastModeDelay: 1,
   phoneRegion: "US",
   hapticsEnabled: true,
   callDiagnostics: false,
@@ -113,7 +113,8 @@ function sanitize(input: Record<string, unknown>): AppSettings {
     phoneRegion: /^[A-Z]{2}$/.test(region) ? region : DEFAULT_SETTINGS.phoneRegion,
     hapticsEnabled: Boolean(input.hapticsEnabled),
     callDiagnostics: Boolean(input.callDiagnostics),
-    ringbackSound: sound === "rap" ? "rap" : DEFAULT_SETTINGS.ringbackSound,
+    // The rap playlist is no longer offered, so a saved choice of it falls back to the ring.
+    ringbackSound: sound === "ring" ? "ring" : DEFAULT_SETTINGS.ringbackSound,
     dialWith: dialWith === "phone" ? "phone" : DEFAULT_SETTINGS.dialWith,
   };
 }
@@ -165,4 +166,30 @@ export function delayForMode(config: AppSettings, mode: string): number {
   if (mode === "fast") return config.fastModeDelay;
   if (mode === "continuous") return config.betweenCallDelay;
   return 0;
+}
+
+/* ---------------------------------------------- import filter memory --- */
+
+/**
+ * The column last filtered on when importing into a list, so the filter sheet
+ * can start there next time. Kept beside the settings rather than in them: it
+ * is remembered, not configured, and there is one per list.
+ */
+function filterColumnKey(listId: number | null): string {
+  return `importFilterColumn:${listId ?? "new"}`;
+}
+
+export function getLastFilterColumn(listId: number | null): string | null {
+  const row = getDb().select().from(settings).where(eq(settings.key, filterColumnKey(listId))).get();
+  return row?.value || null;
+}
+
+export function setLastFilterColumn(listId: number | null, column: string): void {
+  const key = filterColumnKey(listId);
+  const now = Math.floor(Date.now() / 1000);
+  getDb()
+    .insert(settings)
+    .values({ key, value: column, updatedAt: now })
+    .onConflictDoUpdate({ target: settings.key, set: { value: column, updatedAt: now } })
+    .run();
 }

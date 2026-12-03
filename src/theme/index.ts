@@ -87,6 +87,13 @@ export const colors = {
 
   /** Text and icon on an accent-filled button. */
   onAccent: "#04121F",
+
+  /* Neon names for the accent, used on the Import screen. Same cyan as the bubbles. */
+  neon: "#22C3F5",
+  /** Hairline borders on rows that need attention without alarm. */
+  neonDim: "rgba(34,195,245,0.45)",
+  /** Selected-row fill. */
+  neonFaint: "rgba(34,195,245,0.10)",
 } as const;
 
 export const spacing = {
