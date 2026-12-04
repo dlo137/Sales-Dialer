@@ -17,6 +17,11 @@ export type ImportRowInput = {
   state: string;
   postalCode: string;
   notes: string;
+  /**
+   * When to call back, as written in the sheet. Read into a date on save;
+   * anything that is not a date is kept in the notes instead.
+   */
+  followUp?: string;
   /** Colleagues' own notes, keyed by their initials. Never edited here. */
   coworkerNotes?: Record<string, string>;
 };

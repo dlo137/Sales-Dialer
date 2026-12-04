@@ -109,6 +109,9 @@ export default function DialerScreen() {
    * screen for calls that never rang.
    */
   const [callPhase, setCallPhase] = useState<"idle" | "starting" | "live">("idle");
+  // A speaker choice made with the button, tied to the attempt it was made on
+  // so every new call starts back at the default from Settings.
+  const [speakerChoice, setSpeakerChoice] = useState<{ attemptId: number; on: boolean } | null>(null);
   const [lastCallError, setLastCallError] = useState<string | null>(null);
   /** Which number the next attempt on this lead uses, and why. */
   const [nextLine, setNextLine] = useState<"primary" | "secondary">("primary");
@@ -283,7 +286,7 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     setNextReason(null);
     refresh();
 
-    // Continuous and fast modes queue the next call; manual waits for a tap.
+    // Fast mode queues the next call; manual waits for a tap.
     if (mode !== "manual" && !paused) {
       const delay = delayForMode(settings, mode);
       setCountdown(delay > 0 ? delay : 0);
@@ -346,7 +349,7 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
   /**
    * Record the obvious outcome so unattended dialing keeps moving.
    *
-   * Continuous and Fast are meant to run without a tap between calls, but the
+   * Fast mode is meant to run without a tap between calls, but the
    * queue only advances once an outcome exists — so a call nobody answered
    * used to stop the session dead, waiting for someone to press "No answer".
    *
@@ -620,6 +623,28 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
         ? { action: "redial", onPress: () => void placeCall() }
         : { action: "hangUp", accessibilityLabel: "Hang up", onPress: hangUp };
 
+  // Speaker only exists where the app carries the audio, and only while the
+  // call is live.
+  const canUseSpeaker =
+    callProvider.inApp && Boolean(liveAttempt) && !callOver && callPhase !== "starting";
+  const speakerOn =
+    speakerChoice !== null && speakerChoice.attemptId === liveAttempt?.id
+      ? speakerChoice.on
+      : settings.speakerByDefault;
+
+  function toggleSpeaker() {
+    if (!liveAttempt) return;
+    const attemptId = liveAttempt.id;
+    const next = !speakerOn;
+    setSpeakerChoice({ attemptId, on: next });
+    haptic(Haptics.ImpactFeedbackStyle.Light);
+    void getCallProvider()
+      .setSpeaker?.(next)
+      .then((ok) => {
+        if (!ok) setSpeakerChoice({ attemptId, on: !next });
+      });
+  }
+
   const upNext = lead ? snapshot.queue.filter((q) => q.id !== lead.id).slice(0, 5) : [];
   const totalLeads = snapshot.stats.totalLeads;
 
@@ -812,6 +837,26 @@ Twilio-named modules: ${
           >
             <View style={s.callRow}>
               <CallTimer seconds={timerSeconds} wave={wave} />
+              {canUseSpeaker ? (
+                <Pressable
+                  onPress={toggleSpeaker}
+                  hitSlop={8}
+                  accessibilityRole="switch"
+                  accessibilityLabel="Speaker"
+                  accessibilityState={{ checked: speakerOn }}
+                  style={({ pressed }) => [
+                    s.speakerButton,
+                    speakerOn && s.speakerButtonOn,
+                    pressed && { opacity: 0.6 },
+                  ]}
+                >
+                  <Ionicons
+                    name={speakerOn ? "volume-high" : "volume-medium-outline"}
+                    size={22}
+                    color={speakerOn ? colors.bubbleAccent : colors.textMuted}
+                  />
+                </Pressable>
+              ) : null}
               <CallActionButton {...callAction} />
             </View>
 
@@ -1041,6 +1086,16 @@ const s = StyleSheet.create({
   },
 
   callRow: { flexDirection: "row", alignItems: "center", gap: spacing.md },
+  speakerButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: colors.hudBorder,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  speakerButtonOn: { borderColor: colors.accentRing, backgroundColor: colors.keyGhostFill },
   callNote: { fontSize: 12, marginTop: spacing.sm, color: colors.textFaint },
 
   skipPill: {

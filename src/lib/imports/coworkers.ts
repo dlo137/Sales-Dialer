@@ -27,6 +27,44 @@ export function looksLikeInitials(header: string): boolean {
 }
 
 /**
+ * A sheet-wide call result column: "Status", "Disposition", "Call Result".
+ *
+ * Same shorthand as the initials columns ("na", "booked", "dnc"), just not
+ * signed by anyone. Dropping it lost exactly the information that should take
+ * a booked or do-not-call lead out of the queue, so it is kept the same way,
+ * under its own header.
+ */
+const RESULT_HEADERS = new Set([
+  "status",
+  "lead status",
+  "call status",
+  "disposition",
+  "last disposition",
+  "call disposition",
+  "result",
+  "call result",
+  "last result",
+  "outcome",
+  "call outcome",
+  "last outcome",
+]);
+
+export function looksLikeResultColumn(header: string): boolean {
+  const norm = header
+    .toLowerCase()
+    .replace(/[_\-.#]/g, " ")
+    .replace(/[^a-z0-9\s]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return RESULT_HEADERS.has(norm);
+}
+
+/** A column whose cells are team call notes, kept with the lead. */
+export function isTeamNoteColumn(header: string): boolean {
+  return looksLikeInitials(header) || looksLikeResultColumn(header);
+}
+
+/**
  * Pull colleague columns out of one sheet row.
  *
  * `mapped` is the set of headers the field mapping has already claimed, so a
@@ -40,7 +78,7 @@ export function collectCoworkerNotes(
 
   for (const [header, raw] of Object.entries(row)) {
     if (mapped.has(header)) continue;
-    if (!looksLikeInitials(header)) continue;
+    if (!isTeamNoteColumn(header)) continue;
     if (raw === null || raw === undefined) continue;
 
     const value = String(raw).trim();

@@ -367,7 +367,7 @@ export default function ListScreen() {
           <EmptyState
             icon="search-outline"
             title={filtered ? "No matching leads" : "No leads yet"}
-            description={filtered ? "Try a different search or filter." : "Import a spreadsheet or photograph a lead sheet."}
+            description={filtered ? "Try a different search or filter." : "Import a spreadsheet of leads."}
             action={
               filtered ? undefined : (
                 <Button label="Import leads" icon="cloud-upload" variant="accent" size="pill" glow onPress={() => router.push("/import")} />

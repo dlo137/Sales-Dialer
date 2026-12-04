@@ -198,6 +198,27 @@ function parseCells(inner: string, shared: SharedStrings, formats: CellFormats):
       // Numbers, dates and cached formula results all live in <v>.
       value = decodeXml(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? "");
 
+      // A formula with no saved result — written by a script rather than by
+      // Excel, which always saves one. Reading it as blank lost the cell: a
+      // phone typed as ="9105550100" came through empty. A plain text literal
+      // is its own result; anything else is kept as the formula itself, so
+      // what was in the sheet is visible (and escaped again on export).
+      if (value === "") {
+        const formula = /<f\b[^>]*>([\s\S]*?)<\/f>/.exec(body)?.[1];
+        if (formula !== undefined && formula.trim() !== "") {
+          const text = decodeXml(formula).trim();
+          const literal = /^"((?:[^"]|"")*)"$/.exec(text);
+          value = literal ? literal[1].replace(/""/g, '"') : `=${text}`;
+        }
+      }
+
+      // A whole number stored as 9.105550114E9 or 9105550114.0 is still that
+      // number; write it out in plain digits so a phone column reads as one.
+      const asNumber = Number(value);
+      if (/[eE.]/.test(value) && Number.isInteger(asNumber) && Math.abs(asNumber) < 1e15) {
+        value = String(asNumber);
+      }
+
       // A date is a number wearing a format. Without this the cell reads as
       // its serial — "45911" where the sheet showed a day.
       const styleIndex = Number(/s="(\d+)"/i.exec(attrs)?.[1] ?? "0");

@@ -51,4 +51,11 @@ export interface CallProvider {
 
   /** Hang up, where the provider owns the audio. A no-op for the OS dialer. */
   endCall(): Promise<void>;
+
+  /**
+   * Put the call on the loudspeaker, or back on the earpiece. Only providers
+   * that carry the audio themselves have it; resolves false when the output
+   * could not be switched.
+   */
+  setSpeaker?(on: boolean): Promise<boolean>;
 }

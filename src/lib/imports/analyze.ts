@@ -71,13 +71,10 @@ export function analyzeRows(rows: ImportRowInput[], ctx: AnalyzeContext): Analyz
       };
     }
 
-    if (!hasAnyName(row) && !row.company?.trim()) {
-      return {
-        ...base,
-        status: "invalid" as const,
-        message: "No name or company — add one to import this row",
-      };
-    }
+    // A good number with no name is still a lead worth calling: it imports and
+    // shows as "Unnamed lead" everywhere. Flagged, so it can be named first.
+    const nameless = !hasAnyName(row) && !row.company?.trim();
+    const warning = nameless ? { message: "No name — will import as “Unnamed lead”" } : {};
 
     // DNC wins over everything: a suppressed number stays suppressed no matter
     // how many later spreadsheets contain it.
@@ -110,7 +107,7 @@ export function analyzeRows(rows: ImportRowInput[], ctx: AnalyzeContext): Analyz
     }
 
     seenInFile.set(primary.e164!, index);
-    return { ...base, status: "valid" as const };
+    return { ...base, ...warning, status: "valid" as const };
   });
 }
 

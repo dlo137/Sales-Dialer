@@ -2,7 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
+// import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { RingbackPicker } from "@/components/RingbackPicker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Pill } from "@/components/Pill";
@@ -12,7 +12,13 @@ import { formatPhoneForDisplay } from "@/lib/phone";
 import { useQuery } from "@/lib/use-query";
 import { describeCallProvider } from "@/lib/calling";
 import { switchRingback, type RingbackSound } from "@/lib/calling/ringtone";
-import { getSettings, updateSettings, type AppSettings } from "@/services/settings";
+import {
+  getSettings,
+  RING_DURATION_MAX,
+  RING_DURATION_MIN,
+  updateSettings,
+  type AppSettings,
+} from "@/services/settings";
 import { listSuppressed, suppressPhone, unsuppressPhone } from "@/services/suppression";
 import { colors, spacing, type } from "@/theme";
 
@@ -69,17 +75,6 @@ export default function SettingsScreen() {
       keyboardShouldPersistTaps="handled"
     >
       <Section title="DIALING">
-        <Stepper
-          label="Maximum attempts"
-          hint="A lead is never dialed again beyond this. Answering stops the cycle immediately."
-          value={settings.maxAttempts}
-          onDecrement={() => bumpNumber("maxAttempts", -1, 1, 5)}
-          onIncrement={() => bumpNumber("maxAttempts", 1, 1, 5)}
-          warn={settings.maxAttempts > 2 ? "Above the recommended limit of 2." : undefined}
-        />
-
-        <Rule />
-
         <Text style={s.rowLabel}>Place calls with</Text>
         <Segmented
           value={settings.dialWith}
@@ -103,14 +98,24 @@ export default function SettingsScreen() {
           value={settings.dialingMode}
           options={[
             ["manual", "Manual"],
-            ["continuous", "Continuous"],
             ["fast", "Fast"],
           ]}
           onChange={(mode) => set("dialingMode", mode)}
         />
         <Text style={s.hint}>
-          Manual waits for you to tap Call. Continuous and Fast count down and dial automatically.
+          Manual waits for you to tap Call. Fast counts down and dials automatically.
         </Text>
+
+        <Rule />
+
+        <Stepper
+          label="Maximum attempts"
+          hint="A lead is never dialed again beyond this. Answering stops the cycle immediately."
+          value={settings.maxAttempts}
+          onDecrement={() => bumpNumber("maxAttempts", -1, 1, 5)}
+          onIncrement={() => bumpNumber("maxAttempts", 1, 1, 5)}
+          warn={settings.maxAttempts > 2 ? "Above the recommended limit of 2." : undefined}
+        />
 
         <Rule />
 
@@ -121,13 +126,25 @@ export default function SettingsScreen() {
           onDecrement={() => bumpNumber("betweenCallDelay", -1, 0, 300)}
           onIncrement={() => bumpNumber("betweenCallDelay", 1, 0, 300)}
         />
-        <View style={{ height: spacing.md }} />
+
+        <Rule />
+
         <Stepper
-          label="Fast mode delay"
+          label="Ring duration"
           suffix="s"
-          value={settings.fastModeDelay}
-          onDecrement={() => bumpNumber("fastModeDelay", -1, 0, 60)}
-          onIncrement={() => bumpNumber("fastModeDelay", 1, 0, 60)}
+          hint="How long a call rings before it is hung up and counted as no answer."
+          value={settings.ringDuration}
+          onDecrement={() => bumpNumber("ringDuration", -1, RING_DURATION_MIN, RING_DURATION_MAX)}
+          onIncrement={() => bumpNumber("ringDuration", 1, RING_DURATION_MIN, RING_DURATION_MAX)}
+        />
+
+        <Rule />
+
+        <Toggle
+          label="Speaker on by default"
+          hint="Start every call on the loudspeaker instead of the earpiece. The Speaker button on the dialer still switches it during a call. In-app calls only."
+          value={settings.speakerByDefault}
+          onChange={(v) => set("speakerByDefault", v)}
         />
 
         <Rule />
@@ -167,6 +184,8 @@ export default function SettingsScreen() {
           value={settings.hapticsEnabled}
           onChange={(v) => set("hapticsEnabled", v)}
         />
+        {/* Call diagnostics: commented out for now. Uncomment this toggle,
+          * the panel below and the CallDiagnosticsPanel import to restore it.
         <Rule />
         <Toggle
           label="Call diagnostics"
@@ -174,16 +193,18 @@ export default function SettingsScreen() {
           value={settings.callDiagnostics}
           onChange={(v) => set("callDiagnostics", v)}
         />
+        */}
       </Section>
 
       {/* The last attempt, readable here as well as on the dialer. It is
         * written through to the database step by step, so a call that hung or
-        * crashed the app still has its log after a restart. */}
+        * crashed the app still has its log after a restart.
       {settings.callDiagnostics ? (
         <View style={{ marginTop: spacing.md }}>
           <CallDiagnosticsPanel />
         </View>
       ) : null}
+      */}
 
       <Section title="PHONE NUMBERS">
         <Text style={s.rowLabel}>Default region</Text>

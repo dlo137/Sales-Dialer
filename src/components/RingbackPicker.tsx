@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Modal, Pressable, StyleSheet, View } from "react-native";
 import { Body } from "@/components/ui";
 import { RINGBACK_LABELS, type RingbackSound } from "@/lib/calling/ringtone";
+import { RINGBACK_CHOICES as CHOICES } from "@/services/settings";
 import { colors, radius, spacing } from "@/theme";
 
 /**
@@ -20,16 +21,25 @@ import { colors, radius, spacing } from "@/theme";
 
 const DESCRIPTIONS: Record<RingbackSound, string> = {
   ring: "A plain ringing tone, looped",
+  us_ring: "The standard North American ring: two seconds on, four off",
+  uk_ring: "The British double ring: ring-ring, pause",
+  euro_ring: "The single ring used across most of Europe",
+  soft_pulse: "A low tone that gently swells and fades",
+  chime: "Two soft bell notes, every few seconds",
+  marimba: "Three rising wooden notes, every few seconds",
   rap: "Four tracks, one after the next, starting over at the end",
 };
 
 const ICONS: Record<RingbackSound, keyof typeof Ionicons.glyphMap> = {
   ring: "call-outline",
+  us_ring: "call-outline",
+  uk_ring: "call-outline",
+  euro_ring: "call-outline",
+  soft_pulse: "pulse-outline",
+  chime: "notifications-outline",
+  marimba: "musical-note-outline",
   rap: "musical-notes-outline",
 };
-
-/** The rap playlist was taken off the menu; only the plain ring is offered. */
-const CHOICES: RingbackSound[] = ["ring"];
 
 export function RingbackPicker({
   value,

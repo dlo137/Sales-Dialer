@@ -181,7 +181,9 @@ export type CommentSignal = {
 export function splitComments(raw: string | null | undefined): string[] {
   if (!raw) return [];
   return raw
-    .split(/[,;\n\r|]+/)
+    // A dash with space on both sides separates too — "DNC - do not call" —
+    // while one inside a word ("do-not-call") is padding, left to commentKey.
+    .split(/[,;\n\r|]+|\s+[-–—]\s+/)
     .map((part) => part.trim())
     .filter(Boolean);
 }
@@ -216,9 +218,25 @@ export function commentKey(raw: string): string {
 const MEANINGS = new Map<string, SignalKind | null>();
 const MEANING_CACHE_LIMIT = 1000;
 
+/**
+ * A booking with its time written after it: "BOOKED 12/5 2pm", "appt 12/5 @ 2".
+ *
+ * The one exception to whole-comment matching, and a narrow one: the comment
+ * has to *start* with the word and be followed by nothing but a date and/or a
+ * time. "not booked" and "booked?" do not qualify, so neither is read as a
+ * booking it never was.
+ */
+const BOOKED_WITH_TIME =
+  /^(?:booked|appt|appointment)\s*[:\-]?\s*(?:(?:on\s+)?\d{1,2}[/.\-]\d{1,2}(?:[/.\-]\d{2,4})?)?\s*(?:(?:@|at)\s*)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|a|p)?)?\s*$/i;
+
 function meaningOf(raw: string): SignalKind | null {
   const cached = MEANINGS.get(raw);
   if (cached !== undefined) return cached;
+
+  if (BOOKED_WITH_TIME.test(raw.trim())) {
+    if (MEANINGS.size < MEANING_CACHE_LIMIT) MEANINGS.set(raw, "appointment");
+    return "appointment";
+  }
 
   const key = commentKey(raw);
   const meaning = key ? (VOCABULARY[key] ?? "unknown") : null;

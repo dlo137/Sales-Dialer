@@ -11,9 +11,11 @@ import { getSettings, type RingbackSound } from "@/services/settings";
  * What the caller hears while waiting for someone to pick up.
  *
  * Played by the app rather than left to the carrier: plenty of carriers send no
- * early media at all, so waiting sounded exactly like a broken call. There are
- * two choices — the plain ring tone, or the rap playlist, which runs one track
- * into the next and starts again at the top.
+ * early media at all, so waiting sounded exactly like a broken call. The
+ * choices are short looping tones — the original ring, three countries' real
+ * ringback cadences, and a few gentler sounds — synthesized by
+ * scripts/generate-ringback-tones.mjs, so they add no library and little size.
+ * (The old rap playlist is still played if asked for, but is off the menu.)
  *
  * It lives here rather than on the dialer because it belongs to the call, not
  * to a screen — walking to another tab mid-call must not silence it. Each
@@ -32,10 +34,17 @@ export type { RingbackSound };
 /** How the dropdown on the dialer names each choice. */
 export const RINGBACK_LABELS: Record<RingbackSound, string> = {
   ring: "Ring tone",
+  us_ring: "US ring",
+  uk_ring: "UK ring",
+  euro_ring: "European ring",
+  soft_pulse: "Soft pulse",
+  chime: "Chime",
+  marimba: "Marimba",
   rap: "Rap playlist",
 };
 
-let ringPlayer: AudioPlayer | null = null;
+/** One looping player per tone, built the first time that tone is used. */
+const tonePlayers = new Map<RingbackSound, AudioPlayer>();
 let rapPlaylist: AudioPlaylist | null = null;
 
 /** Which source is sounding right now, or null when the line is quiet. */
@@ -102,14 +111,37 @@ const CALL_OWNS_AUDIO_MODE = {
   interruptionMode: "doNotMix",
 } as const;
 
-function ensureRingPlayer(): AudioPlayer | null {
-  if (ringPlayer) return ringPlayer;
+/**
+ * The asset for each looping tone. Listed rather than built from the name: the
+ * bundler resolves every asset at build time, so each one needs a literal
+ * `require`. Required lazily, inside the function: the Node test runner would
+ * otherwise try to parse the audio as source just for importing this file.
+ */
+function toneSource(sound: Exclude<RingbackSound, "rap">): number {
+  switch (sound) {
+    case "us_ring":
+      return require("../../../assets/sound/tones/us_ring.wav");
+    case "uk_ring":
+      return require("../../../assets/sound/tones/uk_ring.wav");
+    case "euro_ring":
+      return require("../../../assets/sound/tones/euro_ring.wav");
+    case "soft_pulse":
+      return require("../../../assets/sound/tones/soft_pulse.wav");
+    case "chime":
+      return require("../../../assets/sound/tones/chime.wav");
+    case "marimba":
+      return require("../../../assets/sound/tones/marimba.wav");
+    case "ring":
+    default:
+      return require("../../../assets/sound/ring.mp3");
+  }
+}
+
+function ensureTonePlayer(sound: Exclude<RingbackSound, "rap">): AudioPlayer | null {
+  const existing = tonePlayers.get(sound);
+  if (existing) return existing;
   try {
-    // Required here rather than at module scope: the bundler resolves the mp3
-    // to an asset, but the Node test runner would try to parse it as source
-    // just for importing this file.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const source = require("../../../assets/sound/ring.mp3");
+    const source = toneSource(sound);
 
     /**
      * `keepAudioSessionActive` is the whole reason a call survives its own
@@ -126,9 +158,10 @@ function ensureRingPlayer(): AudioPlayer | null {
      * outlives the ringback, so tearing it down is the call's business — this
      * only ever borrows it to play a tone.
      */
-    ringPlayer = createAudioPlayer(source, { keepAudioSessionActive: true });
-    ringPlayer.loop = true;
-    return ringPlayer;
+    const player = createAudioPlayer(source, { keepAudioSessionActive: true });
+    player.loop = true;
+    tonePlayers.set(sound, player);
+    return player;
   } catch {
     return null;
   }
@@ -144,14 +177,12 @@ function ensureRapPlaylist(): AudioPlaylist | null {
      *
      * The order is the order they play in.
      */
-    /* eslint-disable @typescript-eslint/no-require-imports */
     const sources = [
       require("../../../assets/sound/rap/bounce.mp3"),
       require("../../../assets/sound/rap/double_date.mp3"),
       require("../../../assets/sound/rap/servin.mp3"),
       require("../../../assets/sound/rap/winner.mp3"),
     ];
-    /* eslint-enable @typescript-eslint/no-require-imports */
 
     /**
      * `loop: "all"` is what makes this a playlist rather than four separate
@@ -169,8 +200,8 @@ function ensureRapPlaylist(): AudioPlaylist | null {
   }
 }
 
-async function soundRing(): Promise<void> {
-  const audio = ensureRingPlayer();
+async function soundTone(sound: Exclude<RingbackSound, "rap">): Promise<void> {
+  const audio = ensureTonePlayer(sound);
   if (!audio) return;
 
   // Always from the top: a second call in a session would otherwise resume
@@ -206,7 +237,7 @@ export async function startRingback(
 
   try {
     if (sound === "rap") await soundRap();
-    else await soundRing();
+    else await soundTone(sound);
     sounding = sound;
   } catch {
     // Silence is survivable; a thrown error mid-dial is not.
@@ -221,16 +252,18 @@ export async function startRingback(
  * the earliest of them — answering — happens while the call still needs the
  * session this player is sharing.
  *
- * Both sources are stopped, not just the one believed to be sounding, so a
+ * Every source is stopped, not just the one believed to be sounding, so a
  * choice changed at an awkward moment cannot leave one of them playing over a
  * live call.
  */
 export function stopRingback(): void {
   sounding = null;
-  try {
-    ringPlayer?.pause();
-  } catch {
-    // Nothing to do — the call is what matters.
+  for (const player of tonePlayers.values()) {
+    try {
+      player.pause();
+    } catch {
+      // Nothing to do — the call is what matters.
+    }
   }
   try {
     rapPlaylist?.pause();

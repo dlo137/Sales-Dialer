@@ -182,19 +182,46 @@ describe("the gap before a lead is dialed again", () => {
 });
 
 describe("the between-call countdowns", () => {
-  it("hands the dialer the delay belonging to the mode it is in", () => {
-    const config = { ...DEFAULT_SETTINGS, betweenCallDelay: 7, fastModeDelay: 2 };
+  it("hands the dialer the delay between calls in fast mode, and none in manual", () => {
+    const config = { ...DEFAULT_SETTINGS, betweenCallDelay: 7 };
 
+    expect(delayForMode(config, "fast")).toBe(7);
+    // A session left in the retired continuous mode counts down like fast.
     expect(delayForMode(config, "continuous")).toBe(7);
-    expect(delayForMode(config, "fast")).toBe(2);
+    expect(delayForMode(config, "manual")).toBe(0);
   });
 
   it("follows the settings rather than a fixed number", () => {
-    const config = { ...DEFAULT_SETTINGS, betweenCallDelay: 30, fastModeDelay: 0 };
+    const config = { ...DEFAULT_SETTINGS, betweenCallDelay: 0 };
 
-    expect(delayForMode(config, "continuous")).toBe(30);
     // Zero is a real answer — dial the next lead immediately.
     expect(delayForMode(config, "fast")).toBe(0);
+  });
+});
+
+describe("ring duration", () => {
+  it("keeps the ring between 1 and 45 seconds", () => {
+    expect(updateSettings({ ringDuration: 12 }).ringDuration).toBe(12);
+    expect(updateSettings({ ringDuration: 0 }).ringDuration).toBe(1);
+    expect(updateSettings({ ringDuration: 90 }).ringDuration).toBe(45);
+    expect(getSettings().ringDuration).toBe(45);
+  });
+});
+
+describe("ringback sound", () => {
+  it("keeps any tone on the menu, and falls back to the ring otherwise", () => {
+    expect(updateSettings({ ringbackSound: "marimba" }).ringbackSound).toBe("marimba");
+    expect(updateSettings({ ringbackSound: "uk_ring" }).ringbackSound).toBe("uk_ring");
+    expect(updateSettings({ ringbackSound: "rap" }).ringbackSound).toBe("ring");
+    expect(updateSettings({ ringbackSound: "nope" } as never).ringbackSound).toBe("ring");
+  });
+});
+
+describe("speaker by default", () => {
+  it("starts off, and stays on once switched on", () => {
+    expect(getSettings().speakerByDefault).toBe(false);
+    updateSettings({ speakerByDefault: true });
+    expect(getSettings().speakerByDefault).toBe(true);
   });
 });
 
@@ -208,14 +235,19 @@ describe("dialing mode", () => {
     const first = startOrResumeSession(listId);
     expect(first.dialingMode).toBe(DEFAULT_SETTINGS.dialingMode);
 
-    updateSettings({ dialingMode: "continuous" });
+    updateSettings({ dialingMode: "manual" });
     const resumed = startOrResumeSession(listId);
 
     // The same session, now in the mode the user just chose. A session outlives
     // the screen and nothing in the dialer changes its mode, so a setting that
     // could not reach a resumed session would never apply at all.
     expect(resumed.id).toBe(first.id);
-    expect(resumed.dialingMode).toBe("continuous");
+    expect(resumed.dialingMode).toBe("manual");
+  });
+
+  it("turns a saved continuous choice into fast", () => {
+    updateSettings({ dialingMode: "continuous" } as never);
+    expect(getSettings().dialingMode).toBe("fast");
   });
 
   it("still lets a caller ask for a specific mode", () => {

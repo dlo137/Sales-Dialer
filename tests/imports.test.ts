@@ -173,9 +173,10 @@ describe("import analysis", () => {
     expect(summary.invalid).toBe(1);
   });
 
-  it("flags a row with no name or company as invalid", () => {
+  it("imports a row with a good number and no name, with a warning", () => {
     const { rows } = analyzeForList([row({ fullName: "", firstName: "", lastName: "" })]);
-    expect(rows[0].status).toBe("invalid");
+    expect(rows[0].status).toBe("valid");
+    expect(rows[0].message).toMatch(/Unnamed lead/);
   });
 
   it("detects duplicates within the same file by normalized number", () => {

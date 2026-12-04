@@ -241,7 +241,7 @@ export default function ListsScreen() {
           size="lg"
           icon="people-outline"
           title="No lead lists yet"
-          description="Import a spreadsheet, or photograph a lead sheet with your camera."
+          description="Import a CSV or XLSX spreadsheet of leads."
           action={
             <Button
               label="Import leads"

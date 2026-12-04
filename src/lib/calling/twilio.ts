@@ -2,6 +2,7 @@ import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from "
 import { NativeModules, Platform } from "react-native";
 import { getTwilioAccessToken, TwilioTokenError } from "@/services/twilio";
 import { isSupabaseConfigured } from "@/lib/supabase";
+import { getSettings } from "@/services/settings";
 import { startTrace } from "@/lib/debug";
 import { recordCallStep } from "./diagnostics";
 import { classifyCallEnding } from "./endings";
@@ -79,6 +80,54 @@ let voice: TwilioVoice | null = null;
 let activeCall: TwilioCall | null = null;
 
 /**
+ * Hangs the call up once it has rung for the user's chosen ring duration.
+ *
+ * The voice endpoint is told the same limit as its `<Dial timeout>`, but
+ * Twilio will not go below 5s and counts from slightly before the far end
+ * rings. This timer is what holds the call to the exact number chosen, and is
+ * the only limit an endpoint that predates the setting will honour.
+ */
+let ringLimit: ReturnType<typeof setTimeout> | null = null;
+
+function clearRingLimit(): void {
+  if (ringLimit) clearTimeout(ringLimit);
+  ringLimit = null;
+}
+
+/** Start the ring clock, once per call, from the moment it is ringing. */
+function startRingLimit(
+  call: TwilioCall,
+  onStatus: StatusSink,
+  trace: (step: string, detail?: Record<string, unknown>) => void,
+  seconds: number,
+): void {
+  if (ringLimit) return;
+  ringLimit = setTimeout(() => {
+    ringLimit = null;
+    const { Call } = loadSdk();
+    const state = call.getState();
+    if (state === Call.State.Connected || state === Call.State.Disconnected) return;
+
+    trace("ring duration reached", { seconds });
+    stopRingback();
+    // Stamped before hanging up so the attempt reads as a plain no answer —
+    // the same ending Twilio's own <Dial timeout> produces — and Fast mode
+    // records it and moves on.
+    onStatus({
+      providerCallId: call.getSid(),
+      endedAt: nowSeconds(),
+      errorCode: NO_ANSWER_CODE,
+      errorMessage: describeError(NO_ANSWER_CODE, `No answer after ${seconds}s`),
+    });
+    if (activeCall === call) activeCall = null;
+    void call.disconnect().catch(() => undefined);
+  }, seconds * 1000);
+}
+
+/** SIP 487: what a ring that runs out ends as. See endings.ts. */
+const NO_ANSWER_CODE = "31487";
+
+/**
  * The last thing Twilio refused to do, kept for the diagnostics panel.
  *
  * Carries no token and no credential — only Twilio's own error code and
@@ -141,7 +190,18 @@ function getVoice(): TwilioVoice {
 }
 
 /**
- * Ask Twilio's own device manager for the earpiece, explicitly.
+ * Whether the user has put the current call on the loudspeaker.
+ *
+ * Kept here rather than only on screen because the call's own events re-route
+ * the audio when it connects: without this, a speaker switched on while the
+ * phone was still ringing would be put back on the earpiece the moment they
+ * answered. Reset for every new call, to the user's default.
+ */
+let speakerOn = false;
+
+/**
+ * Ask Twilio's own device manager for the earpiece (or the loudspeaker, when
+ * the user has switched to it), explicitly.
  *
  * The OS route selection that runs while the ringback shares the session does
  * not always leave the earpiece the winner, and `claimCallAudio` only asks the
@@ -153,14 +213,18 @@ function getVoice(): TwilioVoice {
  * whatever Twilio already picked if the device list is empty, has no
  * earpiece, or the native call rejects the request.
  */
-async function selectEarpiece(): Promise<void> {
+async function routeCallAudio(): Promise<boolean> {
   try {
     const { AudioDevice } = loadSdk();
+    const wanted = speakerOn ? AudioDevice.Type.Speaker : AudioDevice.Type.Earpiece;
     const { audioDevices } = await getVoice().getAudioDevices();
-    const earpiece = audioDevices.find((device) => device.type === AudioDevice.Type.Earpiece);
-    await earpiece?.select();
+    const device = audioDevices.find((candidate) => candidate.type === wanted);
+    if (!device) return false;
+    await device.select();
+    return true;
   } catch {
     // Twilio's own default route beats a thrown error over a live call.
+    return false;
   }
 }
 
@@ -235,6 +299,7 @@ function wireEvents(
   onStatus: StatusSink,
   settle: (result: PlacedCall) => void,
   trace: (step: string, detail?: Record<string, unknown>) => void,
+  ringSeconds: number,
 ): void {
   const { Call } = loadSdk();
 
@@ -245,12 +310,14 @@ function wireEvents(
   call.on(Call.Event.Ringing, () => {
     trace("Ringing", { sid: call.getSid() });
     report(Call.Event.Ringing);
+    startRingLimit(call, onStatus, trace, ringSeconds);
     settle({ ok: true, providerCallId: call.getSid(), providerStatus: Call.Event.Ringing });
   });
 
   call.on(Call.Event.Connected, () => {
+    clearRingLimit();
     claimCallAudio();
-    void selectEarpiece();
+    void routeCallAudio();
     trace("Connected", { sid: call.getSid() });
     report(Call.Event.Connected, { answeredAt: nowSeconds() });
     settle({ ok: true, providerCallId: call.getSid(), providerStatus: Call.Event.Connected });
@@ -267,6 +334,7 @@ function wireEvents(
   });
 
   call.on(Call.Event.ConnectFailure, (error) => {
+    clearRingLimit();
     stopRingback();
     activeCall = null;
     const { code, message } = readError(error);
@@ -282,6 +350,7 @@ function wireEvents(
   });
 
   call.on(Call.Event.Disconnected, (error) => {
+    clearRingLimit();
     stopRingback();
     activeCall = null;
     const detail = error ? readError(error) : null;
@@ -375,6 +444,10 @@ export const twilioProvider: CallProvider = {
 
     trace("native available", { available: isTwilioNativeAvailable() });
 
+    clearRingLimit();
+    const { ringDuration: ringSeconds, speakerByDefault } = getSettings();
+    speakerOn = speakerByDefault;
+
     // Fetched before the attempt is dialed, so a token failure is reported
     // cleanly rather than half-way into a call.
     let token: string;
@@ -407,10 +480,11 @@ export const twilioProvider: CallProvider = {
        * the endpoint then sees `To=` and cannot build the <Dial>. `To` is still
        * sent for compatibility, but `Destination` is what is read.
        */
-      trace("voice.connect starting", { paramKeys: "Destination,To" });
+      trace("voice.connect starting", { paramKeys: "Destination,To,RingSeconds", ringSeconds });
       call = await withTimeout(
         instance.connect(token, {
-          params: { Destination: phone, To: phone },
+          // `RingSeconds` becomes the endpoint's <Dial timeout>.
+          params: { Destination: phone, To: phone, RingSeconds: String(ringSeconds) },
           contactHandle: phone,
         }),
         CONNECT_TIMEOUT_MS,
@@ -467,13 +541,14 @@ export const twilioProvider: CallProvider = {
         if (state === Call.State.Ringing) {
           trace("state is ringing", { sid: call.getSid() });
           onStatus({ providerStatus: Call.Event.Ringing, providerCallId: call.getSid() });
+          startRingLimit(call, onStatus, trace, ringSeconds);
           settle({ ok: true, providerCallId: call.getSid(), providerStatus: Call.Event.Ringing });
           return;
         }
 
         if (state === Call.State.Connected) {
           claimCallAudio();
-          void selectEarpiece();
+          void routeCallAudio();
           trace("state is connected", { sid: call.getSid() });
           onStatus({
             providerStatus: Call.Event.Connected,
@@ -517,16 +592,23 @@ export const twilioProvider: CallProvider = {
         });
       }, RINGING_TIMEOUT_MS);
 
-      wireEvents(call, onStatus, settle, trace);
+      wireEvents(call, onStatus, settle, trace, ringSeconds);
       checkState();
     });
   },
 
   async endCall(): Promise<void> {
+    clearRingLimit();
     stopRingback();
     const call = activeCall;
     activeCall = null;
     if (!call) return;
     await call.disconnect().catch(() => undefined);
+  },
+
+  async setSpeaker(on: boolean): Promise<boolean> {
+    speakerOn = on;
+    recordCallStep(on ? "speaker on" : "speaker off");
+    return routeCallAudio();
   },
 };

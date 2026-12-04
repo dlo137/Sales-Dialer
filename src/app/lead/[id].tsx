@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View, type TextInputProps } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CoworkerNotes } from "@/components/CoworkerNotes";
+import { FollowUpModal } from "@/components/FollowUpModal";
 import { hud } from "@/components/dialer/surfaces";
 import { Pill } from "@/components/Pill";
 import { AttemptBadge, Button, EmptyState, GlowCard, Input, StatusBadge } from "@/components/ui";
@@ -52,6 +53,8 @@ export default function LeadScreen() {
   const { lead, history, notes, settings } = data;
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState(false);
+  // The same date-and-time sheet the dialer uses for a follow-up.
+  const [followUpOpen, setFollowUpOpen] = useState(false);
   const [form, setForm] = useState({
     fullName: "",
     company: "",
@@ -366,6 +369,7 @@ export default function LeadScreen() {
               </Text>
               {lead.followUpNote ? <Text style={s.meta}>{lead.followUpNote}</Text> : null}
             </View>
+            <Pill label="Change" icon="calendar-outline" onPress={() => setFollowUpOpen(true)} />
             <Pill
               label="Clear"
               onPress={() => {
@@ -405,6 +409,12 @@ export default function LeadScreen() {
                 setFollowUp(leadId, Math.floor(d.getTime() / 1000));
                 refresh();
               }}
+            />
+            <Pill
+              label="Pick date"
+              icon="calendar-outline"
+              tone="accent"
+              onPress={() => setFollowUpOpen(true)}
             />
           </View>
         )}
@@ -494,6 +504,17 @@ export default function LeadScreen() {
       </View>
 
       <Pill label="Delete lead" icon="trash" tone="danger" onPress={remove} style={{ marginTop: spacing.xl, height: 44, borderRadius: 22 }} />
+
+      <FollowUpModal
+        visible={followUpOpen}
+        initial={lead.followUpAt ?? null}
+        onCancel={() => setFollowUpOpen(false)}
+        onConfirm={(whenSeconds) => {
+          setFollowUpOpen(false);
+          setFollowUp(leadId, whenSeconds);
+          refresh();
+        }}
+      />
     </ScrollView>
   );
 }

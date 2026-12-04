@@ -1,11 +1,14 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
+import { PixelRatio, Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
+  cancelAnimation,
+  Easing,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
   withDelay,
+  withRepeat,
   withSpring,
   withTiming,
 } from "react-native-reanimated";
@@ -52,9 +55,9 @@ export const BUBBLE_LAYOUT: Record<BubbleKey, Slot> = {
   dnc: { cx: 0.46, cy: 0.095, d: 0.19, chevron: false, emphasis: "low", label: "DNC", order: 6 },
   followUps: { cx: 0.21, cy: 0.23, d: 0.34, chevron: true, emphasis: "normal", label: "Follow-ups", order: 2 },
   booked: { cx: 0.72, cy: 0.23, d: 0.36, chevron: true, emphasis: "glow", label: "Booked", order: 1 },
-  callsToday: { cx: 0.11, cy: 0.62, d: 0.2, chevron: false, emphasis: "low", label: "Calls today", order: 7 },
+  callsToday: { cx: 0.105, cy: 0.62, d: 0.2, chevron: false, emphasis: "low", label: "Calls today", order: 7 },
   totalLeads: { cx: 0.45, cy: 0.62, d: 0.45, chevron: false, emphasis: "hero", label: "Total leads", order: 0 },
-  completed: { cx: 0.82, cy: 0.66, d: 0.27, chevron: true, emphasis: "normal", label: "Completed", order: 3 },
+  completed: { cx: 0.835, cy: 0.66, d: 0.27, chevron: true, emphasis: "normal", label: "Completed", order: 3 },
   rejects: { cx: 0.2, cy: 1.0, d: 0.33, chevron: true, emphasis: "normal", label: "Rejects", order: 5 },
   noAnswer: { cx: 0.72, cy: 1.04, d: 0.36, chevron: true, emphasis: "normal", label: "No answer", order: 4 },
   voicemail: { cx: 0.46, cy: 1.245, d: 0.21, chevron: false, emphasis: "low", label: "Voicemail", order: 8 },
@@ -105,6 +108,22 @@ export function OutcomeBubbles({ bubbles, heroSubtitle }: OutcomeBubblesProps) {
 
 const STAGGER_MS = 40;
 
+/**
+ * Room left between the ring and the edge of its canvas, so the stroke never
+ * touches the edge and a rounding pixel can't cut it flat.
+ */
+const EDGE_INSET = 1;
+
+/**
+ * The idle "breathing": each circle swells by this fraction of its size and
+ * settles back, forever. Calls today and Completed sit a touch further from
+ * the hero than they once did so that, at this size, no two neighbours touch
+ * even when both are at full swell.
+ */
+const BREATHE_SCALE = 0.05;
+/** One full in-and-out, before each circle's own offset. */
+const BREATHE_BASE_MS = 6000;
+
 function Bubble({
   id,
   slot,
@@ -119,12 +138,16 @@ function Bubble({
   subtitle?: string;
 }) {
   const reduceMotion = useReducedMotion();
-  const d = slot.d * width;
+  // Whole pixels, and even, so the centre sits on a pixel too. A fractional
+  // size is snapped down by layout, which shaved a flat line off the bottom
+  // of the ring on some circles.
+  const d = PixelRatio.roundToNearestPixel(Math.round((slot.d * width) / 2) * 2);
   const empty = data.count === 0;
   const glows = !empty && (slot.emphasis === "hero" || slot.emphasis === "glow");
 
   const appear = useSharedValue(reduceMotion ? 1 : 0);
   const press = useSharedValue(1);
+  const breathe = useSharedValue(0);
 
   useEffect(() => {
     if (reduceMotion) {
@@ -134,10 +157,31 @@ function Bubble({
     appear.set(withDelay(slot.order * STAGGER_MS, withTiming(1, { duration: 320 })));
   }, [appear, reduceMotion, slot.order]);
 
+  // Starts once the circle has appeared. Each one gets its own period and
+  // start, so the cluster drifts out of step instead of pulsing in unison.
+  useEffect(() => {
+    if (reduceMotion) {
+      cancelAnimation(breathe);
+      breathe.set(0);
+      return;
+    }
+    const half = (BREATHE_BASE_MS + (slot.order % 4) * 700) / 2;
+    const start = 400 + slot.order * STAGGER_MS + ((slot.order * 1100) % 3300);
+    breathe.set(
+      withDelay(
+        start,
+        withRepeat(withTiming(1, { duration: half, easing: Easing.inOut(Easing.sin) }), -1, true),
+      ),
+    );
+    return () => cancelAnimation(breathe);
+  }, [breathe, reduceMotion, slot.order]);
+
   const restOpacity = empty ? 0.5 : 1;
   const animated = useAnimatedStyle(() => ({
     opacity: appear.get() * restOpacity,
-    transform: [{ scale: (0.85 + 0.15 * appear.get()) * press.get() }],
+    transform: [
+      { scale: (0.85 + 0.15 * appear.get()) * press.get() * (1 + BREATHE_SCALE * breathe.get()) },
+    ],
   }));
 
   const ringWidth = slot.emphasis === "hero" ? 3 : 1.75;
@@ -180,8 +224,22 @@ function Bubble({
               <Stop offset="1" stopColor={colors.bubbleFillEdge} />
             </RadialGradient>
           </Defs>
-          <Circle cx={r} cy={r} r={r - ringWidth / 2} fill={`url(#${gradientId})`} stroke={ringColor} strokeWidth={ringWidth} />
-          <Circle cx={r} cy={r} r={r - ringWidth - 4} fill="none" stroke={colors.bubbleAccentFaint} strokeWidth={1} />
+          <Circle
+            cx={r}
+            cy={r}
+            r={r - ringWidth / 2 - EDGE_INSET}
+            fill={`url(#${gradientId})`}
+            stroke={ringColor}
+            strokeWidth={ringWidth}
+          />
+          <Circle
+            cx={r}
+            cy={r}
+            r={r - ringWidth - 4 - EDGE_INSET}
+            fill="none"
+            stroke={colors.bubbleAccentFaint}
+            strokeWidth={1}
+          />
         </Svg>
 
         <View style={[StyleSheet.absoluteFill, s.content, { paddingHorizontal: d * 0.14 }]} pointerEvents="none">
@@ -210,8 +268,8 @@ function Bubble({
   );
 
   const position = {
-    left: slot.cx * width - r,
-    top: slot.cy * width - r,
+    left: PixelRatio.roundToNearestPixel(slot.cx * width - r),
+    top: PixelRatio.roundToNearestPixel(slot.cy * width - r),
     width: d,
     height: d,
   };

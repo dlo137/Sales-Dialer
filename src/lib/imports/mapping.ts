@@ -7,6 +7,7 @@
  */
 
 import { collectCoworkerNotes } from "./coworkers";
+import { splitPhoneCell } from "@/lib/phone";
 import type { ImportRowInput } from "./types";
 
 export const LEAD_FIELDS = [
@@ -22,6 +23,7 @@ export const LEAD_FIELDS = [
   "state",
   "postalCode",
   "notes",
+  "followUp",
 ] as const;
 
 export type LeadField = (typeof LEAD_FIELDS)[number];
@@ -39,6 +41,7 @@ export const FIELD_LABELS: Record<LeadField, string> = {
   state: "State",
   postalCode: "Postal Code",
   notes: "Notes",
+  followUp: "Follow-up",
 };
 
 /** Aliases are matched after normalization, so "Phone #" == "phone". */
@@ -105,6 +108,19 @@ const ALIASES: Record<LeadField, string[]> = {
   state: ["state", "province", "region", "st"],
   postalCode: ["zip", "zip code", "zipcode", "postal", "postal code", "postcode"],
   notes: ["notes", "note", "comments", "comment", "description", "remarks", "details"],
+  followUp: [
+    "follow up",
+    "followup",
+    "follow up date",
+    "follow up at",
+    "follow up on",
+    "callback",
+    "call back",
+    "callback date",
+    "call back date",
+    "next call",
+    "next contact",
+  ],
 };
 
 /** Lowercase, strip punctuation, collapse whitespace. */
@@ -302,6 +318,21 @@ export function applyMapping(
       // Two headers mapped to one field (rare, but possible after manual edits)
       // are joined rather than silently dropped.
       out[field] = out[field] ? `${out[field]} ${value}`.trim() : value;
+    }
+
+    // Two numbers in one cell: the first is the number, the second the
+    // alternate when there is no alternate column of its own.
+    const phones = splitPhoneCell(out.phonePrimary);
+    if (phones.length > 1) {
+      out.phonePrimary = phones[0];
+      if (!out.phoneSecondary) out.phoneSecondary = phones[1];
+    }
+
+    // "Wilmington, NC" in the city column, with no state of its own.
+    const cityState = /^(.*\S)\s*,\s*([A-Za-z]{2})$/.exec(out.city);
+    if (cityState && !out.state) {
+      out.city = cityState[1];
+      out.state = cityState[2].toUpperCase();
     }
 
     if (!out.fullName && (out.firstName || out.lastName)) {

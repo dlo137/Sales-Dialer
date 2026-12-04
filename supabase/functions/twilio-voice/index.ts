@@ -36,11 +36,20 @@ const TRACED_FIELDS = ["CallSid", "AccountSid", "ApplicationSid", "From", "To", 
 /**
  * How long the far end is allowed to ring before Twilio gives up.
  *
- * Twilio's own default is 30s, which is long enough to sit through several
- * times a session. Stopping at 25 ends the attempt at the carrier — the call
- * genuinely stops rather than the app merely looking away from it.
+ * The app sends its Ring duration setting as `RingSeconds`. Ending the dial
+ * here stops the attempt at the carrier — the call genuinely stops rather than
+ * the app merely looking away from it. Twilio's floor is 5s; the app hangs up
+ * on its own for anything shorter. 25s is used when the app sends nothing.
  */
-const RING_SECONDS = 25;
+const DEFAULT_RING_SECONDS = 25;
+const MIN_RING_SECONDS = 5;
+const MAX_RING_SECONDS = 45;
+
+function findRingSeconds(form: FormData): number {
+  const n = Math.round(Number(form.get("RingSeconds")));
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_RING_SECONDS;
+  return Math.min(MAX_RING_SECONDS, Math.max(MIN_RING_SECONDS, n));
+}
 
 /**
  * Ringback Twilio generates, if any.
@@ -140,16 +149,17 @@ export default {
       // `answerOnBridge` keeps the parent call unanswered until the far end
       // picks up, so the caller hears ringing rather than silence and billing
       // starts on a real answer.
+      const ringSeconds = findRingSeconds(form);
       const ringTone = RING_TONE ? ` ringTone="${escapeXml(RING_TONE)}"` : "";
       const response = twiml(
-        `<Dial answerOnBridge="true" timeout="${RING_SECONDS}"${ringTone}` +
+        `<Dial answerOnBridge="true" timeout="${ringSeconds}"${ringTone}` +
           ` callerId="${escapeXml(callerId)}">` +
           `<Number>${escapeXml(destination)}</Number>` +
           `</Dial>`,
       );
       console.log(
         `${TRACE}: TwiML returned status=${response.status} dial=${destination}` +
-          ` timeout=${RING_SECONDS}s ringTone=${RING_TONE ?? "app"}`,
+          ` timeout=${ringSeconds}s ringTone=${RING_TONE ?? "app"}`,
       );
       return response;
     },

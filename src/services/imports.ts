@@ -4,6 +4,7 @@ import { leads } from "@/db/schema";
 import { analyzeRows, summarize, type AnalyzedRow, type ImportSummary } from "@/lib/imports/analyze";
 import { DEFAULT_TEMPERATURE } from "@/lib/dialing/outcomes";
 import { parsePhone } from "@/lib/phone";
+import { parseFollowUp } from "@/lib/imports/followUp";
 import type { ImportRowInput } from "@/lib/imports/types";
 import { createList } from "./lists";
 import { phoneIndexForList } from "./leads";
@@ -57,6 +58,16 @@ function toLeadValues(listId: number, row: ImportRowInput, now: number) {
     [row.firstName?.trim(), row.lastName?.trim()].filter(Boolean).join(" ") ||
     null;
 
+  // A follow-up the sheet already set. It makes the lead a follow-up, the
+  // same as setting one by hand: out of the automatic queue, into Follow-Ups.
+  // Text that is not a date stays readable in the notes instead of vanishing.
+  const followUpText = row.followUp?.trim() ?? "";
+  const followUpAt = parseFollowUp(followUpText);
+  const notes =
+    [row.notes?.trim(), followUpText && followUpAt === null ? `Follow-up: ${followUpText}` : ""]
+      .filter(Boolean)
+      .join("\n") || null;
+
   return {
     listId,
     firstName: row.firstName?.trim() || null,
@@ -72,14 +83,15 @@ function toLeadValues(listId: number, row: ImportRowInput, now: number) {
     city: row.city?.trim() || null,
     state: row.state?.trim() || null,
     postalCode: row.postalCode?.trim() || null,
-    notes: row.notes?.trim() || null,
+    notes,
+    followUpAt,
     // Kept as written: this is somebody else's record of the lead.
     coworkerNotes:
       row.coworkerNotes && Object.keys(row.coworkerNotes).length > 0
         ? JSON.stringify(row.coworkerNotes)
         : null,
     temperature: DEFAULT_TEMPERATURE,
-    status: "new",
+    status: followUpAt !== null ? "follow_up" : "new",
     createdAt: now,
     updatedAt: now,
   };

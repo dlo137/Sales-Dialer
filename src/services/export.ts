@@ -6,10 +6,25 @@ import { isOutcome, outcomeDefinition, type Outcome } from "@/lib/dialing/outcom
 import { formatPhoneForDisplay } from "@/lib/phone";
 import { allLeadsForExport } from "./leads";
 
-/** RFC 4180 quoting — a comma, quote or newline inside a value must not break the file. */
-function csvCell(value: unknown): string {
+/**
+ * A phone number as this app writes one: "+44 20 7946 0958", "(910) 555-0100".
+ * Starts with "+" but is not a formula, so it is left alone.
+ */
+const PHONE_LIKE = /^\+[\d\s().\-]+$/;
+
+/**
+ * One CSV cell: RFC 4180 quoting, and formula injection defused.
+ *
+ * Imported names and notes are other people's text. Excel and Google Sheets
+ * run a cell that starts with = + - @ (or a tab or carriage return before
+ * one) as a formula — `=HYPERLINK(...)` in a lead's name becomes a live link
+ * the moment the export is opened. A leading apostrophe makes the spreadsheet
+ * show the text as written instead of running it (OWASP's recommendation).
+ */
+export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  const text = String(value);
+  let text = String(value);
+  if (/^[=+\-@\t\r]/.test(text) && !PHONE_LIKE.test(text)) text = `'${text}`;
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 

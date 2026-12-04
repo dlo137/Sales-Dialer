@@ -39,15 +39,48 @@ export function getDefaultPhoneRegion(): CountryCode {
  */
 const EXTENSION_SPLIT = /\b(?:extension|ext|ex|x)\.?\s*\d+/i;
 
+/**
+ * Excel shows a long number as 9.10555E+09 and a CSV saved from it keeps that
+ * text, with the last digits gone for good. Reject it rather than guess them.
+ */
+const SCIENTIFIC = /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i;
+
+/**
+ * Numbers that must never be dialed, whatever a sheet says: emergency lines,
+ * with or without a country code in front.
+ */
+const EMERGENCY = new Set(["911", "1911", "112", "999", "000", "0000"]);
+
 function stripNoise(input: string): string {
   let value = input.trim();
-  // Excel turns long numbers into 4.07555e+09 — reject rather than guess.
-  if (/e\+/i.test(value) && !/[()\-\s]/.test(value)) return value;
+  // A CSV written for Excel wraps numbers as ="9105550100" to keep them text.
+  value = value.replace(/^=\s*"(.*)"$/, "$1").trim();
   value = value.split(EXTENSION_SPLIT)[0] ?? value;
   // Drop everything except digits, a leading +, and separators libphonenumber
   // understands. Letters (vanity numbers) are intentionally not translated.
   value = value.replace(/[^\d+().\-\s]/g, " ").trim();
+  // An international dialing prefix written out: 00 (most of the world) or
+  // 011 (North America) means the same as a leading +.
+  value = value.replace(/^(?:00|011)[\s.\-]*(?=[1-9])/, "+");
   return value;
+}
+
+/**
+ * Split a cell holding more than one number — "910-555-0111 / 910-555-0112".
+ *
+ * Only splits where every piece is itself long enough to be a number, so a
+ * single number written with slashes or commas is left whole.
+ */
+export function splitPhoneCell(input: string): string[] {
+  const value = input.trim();
+  if (!value) return [];
+  const pieces = value
+    .split(/\s*(?:[\/,;|&\n\r]|\bor\b|\band\b)\s*/i)
+    .map((piece) => piece.trim())
+    .filter(Boolean);
+  if (pieces.length < 2) return [value];
+  const long = pieces.every((piece) => piece.replace(/\D/g, "").length >= 7);
+  return long ? pieces : [value];
 }
 
 /**
@@ -65,8 +98,26 @@ export function parsePhone(input: unknown, region: CountryCode = defaultRegion):
     return { e164: null, display: "", raw, valid: false, reason: "Missing phone number" };
   }
 
+  if (SCIENTIFIC.test(trimmed)) {
+    return {
+      e164: null,
+      display: trimmed,
+      raw,
+      valid: false,
+      reason: "Shortened by Excel (scientific notation) — format the column as text and export again",
+    };
+  }
+
   const cleaned = stripNoise(trimmed);
   const digits = cleaned.replace(/\D/g, "");
+
+  if (EMERGENCY.has(digits)) {
+    return { e164: null, display: trimmed, raw, valid: false, reason: "Emergency number — never dialed" };
+  }
+  // Letters alongside real digits: a vanity number ("555-CALL") or a note.
+  if (/[a-z]/i.test(trimmed.split(EXTENSION_SPLIT)[0] ?? "") && digits.length >= 3) {
+    return { e164: null, display: trimmed, raw, valid: false, reason: "Letters in the number" };
+  }
 
   if (digits.length < 7) {
     return { e164: null, display: trimmed, raw, valid: false, reason: "Too few digits" };

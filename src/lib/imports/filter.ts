@@ -37,10 +37,14 @@ export const TEXT_OP_LABELS: Record<TextOp, string> = {
   equals: "Is exactly",
 };
 
-/** How two cells are compared: trimmed, lowercase. "" is a blank cell. */
+/**
+ * How two cells are compared: trimmed, lowercase, inner spaces collapsed (a
+ * non-breaking space counts as one), so "New  Bern" and "new bern" are one
+ * city. "" is a blank cell.
+ */
 export function normalizeCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  return String(value).trim().toLowerCase();
+  return String(value).replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 export type ColumnValue = {

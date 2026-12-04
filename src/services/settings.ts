@@ -20,26 +20,55 @@ import { setDefaultPhoneRegion } from "@/lib/phone";
  */
 export type DialWith = "app" | "phone";
 
-/** The ringback the dialer plays: the plain tone, or the rap playlist. */
-export type RingbackSound = "ring" | "rap";
+/**
+ * The ringback the dialer plays. "rap" is the old playlist, no longer offered
+ * but still understood so the player code keeps compiling around it.
+ */
+export type RingbackSound =
+  | "ring"
+  | "us_ring"
+  | "uk_ring"
+  | "euro_ring"
+  | "soft_pulse"
+  | "chime"
+  | "marimba"
+  | "rap";
+
+/** The ringbacks on offer, in the order the menu lists them. */
+export const RINGBACK_CHOICES: readonly RingbackSound[] = [
+  "ring",
+  "us_ring",
+  "uk_ring",
+  "euro_ring",
+  "soft_pulse",
+  "chime",
+  "marimba",
+];
+
+/** The range offered for how long a call may ring, in seconds. */
+export const RING_DURATION_MIN = 1;
+export const RING_DURATION_MAX = 45;
 
 export type AppSettings = {
   /** The headline rule: never more than two automatic attempts. */
   maxAttempts: number;
-  /** Seconds of countdown between calls in continuous mode. */
+  /** Seconds of countdown between calls in fast mode. */
   betweenCallDelay: number;
-  dialingMode: "manual" | "continuous" | "fast";
+  /** Seconds an in-app call may ring before it is hung up as no answer. */
+  ringDuration: number;
+  dialingMode: "manual" | "fast";
   shuffleEnabled: boolean;
   /**
    * Give a share of picks to groups of leads the pickup estimate is still
    * unsure about, so the ranking keeps learning. See lib/dialing/model.ts.
    */
   explorationEnabled: boolean;
-  fastModeDelay: number;
   /** Region used to normalize numbers that have no country code. */
   phoneRegion: string;
   /** Vibrate on call actions. */
   hapticsEnabled: boolean;
+  /** Start every in-app call on the loudspeaker instead of the earpiece. */
+  speakerByDefault: boolean;
   /** Record each step of a call attempt and show it on the dialer. */
   callDiagnostics: boolean;
   /** What the caller hears while waiting for someone to pick up. */
@@ -51,12 +80,13 @@ export type AppSettings = {
 export const DEFAULT_SETTINGS: AppSettings = {
   maxAttempts: DEFAULT_MAX_ATTEMPTS,
   betweenCallDelay: 2,
+  ringDuration: 25,
   dialingMode: "fast",
   shuffleEnabled: false,
   explorationEnabled: true,
-  fastModeDelay: 1,
   phoneRegion: "US",
   hapticsEnabled: true,
+  speakerByDefault: false,
   callDiagnostics: false,
   ringbackSound: "ring",
   dialWith: "app",
@@ -68,6 +98,7 @@ const BOOLEAN_KEYS: (keyof AppSettings)[] = [
   "shuffleEnabled",
   "explorationEnabled",
   "hapticsEnabled",
+  "speakerByDefault",
   "callDiagnostics",
 ];
 const STRING_KEYS: (keyof AppSettings)[] = [
@@ -103,18 +134,19 @@ function sanitize(input: Record<string, unknown>): AppSettings {
   return {
     maxAttempts: clamp(input.maxAttempts, 1, 5, DEFAULT_SETTINGS.maxAttempts),
     betweenCallDelay: clamp(input.betweenCallDelay, 0, 300, DEFAULT_SETTINGS.betweenCallDelay),
-    dialingMode:
-      mode === "continuous" || mode === "fast" || mode === "manual"
-        ? (mode as AppSettings["dialingMode"])
-        : DEFAULT_SETTINGS.dialingMode,
+    ringDuration: clamp(input.ringDuration, RING_DURATION_MIN, RING_DURATION_MAX, DEFAULT_SETTINGS.ringDuration),
+    // Continuous mode is no longer offered; a saved choice of it becomes Fast.
+    dialingMode: mode === "manual" ? "manual" : "fast",
     shuffleEnabled: Boolean(input.shuffleEnabled),
     explorationEnabled: Boolean(input.explorationEnabled),
-    fastModeDelay: clamp(input.fastModeDelay, 0, 60, DEFAULT_SETTINGS.fastModeDelay),
     phoneRegion: /^[A-Z]{2}$/.test(region) ? region : DEFAULT_SETTINGS.phoneRegion,
     hapticsEnabled: Boolean(input.hapticsEnabled),
+    speakerByDefault: Boolean(input.speakerByDefault),
     callDiagnostics: Boolean(input.callDiagnostics),
-    // The rap playlist is no longer offered, so a saved choice of it falls back to the ring.
-    ringbackSound: sound === "ring" ? "ring" : DEFAULT_SETTINGS.ringbackSound,
+    // Anything not on the menu — the retired rap playlist included — falls back to the ring.
+    ringbackSound: (RINGBACK_CHOICES as readonly string[]).includes(sound)
+      ? (sound as RingbackSound)
+      : DEFAULT_SETTINGS.ringbackSound,
     dialWith: dialWith === "phone" ? "phone" : DEFAULT_SETTINGS.dialWith,
   };
 }
@@ -163,8 +195,8 @@ export function initSettings(): AppSettings {
 
 /** Countdown length for the active dialing mode, in seconds. */
 export function delayForMode(config: AppSettings, mode: string): number {
-  if (mode === "fast") return config.fastModeDelay;
-  if (mode === "continuous") return config.betweenCallDelay;
+  // A session saved in the old continuous mode still counts down like fast.
+  if (mode === "fast" || mode === "continuous") return config.betweenCallDelay;
   return 0;
 }
 

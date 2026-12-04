@@ -1,9 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
-import * as ImagePicker from "expo-image-picker";
 import { router } from "expo-router";
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GlowCard } from "@/components/GlowCard";
@@ -13,7 +12,7 @@ import { ReviewSheet, type Problem } from "@/components/import/ReviewSheet";
 import { DUPLICATE_OPTIONS, DuplicatesSheet, SaveToSheet } from "@/components/import/SettingsSheets";
 import { Body, Button, EmptyState } from "@/components/ui";
 import { analyzeRows, summarize } from "@/lib/imports/analyze";
-import { looksLikeInitials } from "@/lib/imports/coworkers";
+import { isTeamNoteColumn } from "@/lib/imports/coworkers";
 import { cachedProfile, describeFilter, filterRowIndexes, type RowFilter } from "@/lib/imports/filter";
 import { applyMapping, detectMapping, FIELD_LABELS, type ColumnMapping, type LeadField } from "@/lib/imports/mapping";
 import {
@@ -24,19 +23,18 @@ import {
   parseXlsxBytes,
   type ParsedSheet,
 } from "@/lib/imports/spreadsheet";
-import { EMPTY_IMPORT_ROW, type DuplicateStrategy, type ImportRowInput } from "@/lib/imports/types";
+import type { DuplicateStrategy, ImportRowInput } from "@/lib/imports/types";
 import { startTrace } from "@/lib/debug";
 import { useQuery } from "@/lib/use-query";
 import { commitImport } from "@/services/imports";
 import { phoneIndexForList } from "@/services/leads";
 import { listsWithStats } from "@/services/lists";
-import { extractLeadsFromImage, isOcrConfigured, OcrFailedError, OcrUnavailableError } from "@/services/ocr";
 import { getLastFilterColumn, setLastFilterColumn } from "@/services/settings";
 import { getSuppressedSet } from "@/services/suppression";
 import { colors, spacing } from "@/theme";
 
 /**
- * Import: pick a file or photograph a lead sheet, then one summary screen.
+ * Import: pick a spreadsheet, then one summary screen.
  *
  * Every choice already has a sensible default (a new list named after the
  * file, duplicates skipped, columns detected, no filter), shown as one row
@@ -66,7 +64,6 @@ export default function ImportScreen() {
   const [mapping, setMapping] = useState<ColumnMapping>({});
   /** One per file row, same order, so a filter on the raw rows indexes these too. */
   const [rows, setRows] = useState<ImportRowInput[]>([]);
-  const [ocrReady, setOcrReady] = useState(false);
 
   const [targetListId, setTargetListId] = useState<number | null>(null);
   const [newListName, setNewListName] = useState("");
@@ -81,10 +78,6 @@ export default function ImportScreen() {
   const [columnsField, setColumnsField] = useState<LeadField | null>(null);
   const [importing, setImporting] = useState(false);
 
-  useEffect(() => {
-    void isOcrConfigured().then(setOcrReady);
-  }, []);
-
   /* ------------------------------------------------------------ analysis -- */
 
   const rawRows = source?.kind === "spreadsheet" ? source.sheet.rows : null;
@@ -96,7 +89,7 @@ export default function ImportScreen() {
    * picked up here won't be imported.
    */
   const teamColumns = useMemo(
-    () => headers.filter((header) => !mapping[header] && looksLikeInitials(header)),
+    () => headers.filter((header) => !mapping[header] && isTeamNoteColumn(header)),
     [headers, mapping],
   );
 
@@ -212,58 +205,6 @@ export default function ImportScreen() {
       trace("spinner cleared");
     }
   }, []);
-
-  const pickImage = useCallback(
-    async (from: "camera" | "library") => {
-      if (!ocrReady) {
-        Alert.alert(
-          "Image extraction is not configured",
-          "Add a Claude API key in Settings to read leads from photos. Spreadsheet importing works without it.",
-        );
-        return;
-      }
-
-      const permission =
-        from === "camera"
-          ? await ImagePicker.requestCameraPermissionsAsync()
-          : await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted) {
-        Alert.alert("Permission needed", `Allow ${from} access to import from a picture.`);
-        return;
-      }
-
-      const result =
-        from === "camera"
-          ? await ImagePicker.launchCameraAsync({ base64: true, quality: 0.7 })
-          : await ImagePicker.launchImageLibraryAsync({ base64: true, quality: 0.7 });
-
-      if (result.canceled || !result.assets?.[0]?.base64) return;
-      const asset = result.assets[0];
-
-      setBusy("Reading the picture…");
-      try {
-        const extracted = await extractLeadsFromImage(asset.base64!, asset.mimeType ?? "image/jpeg");
-        setSource({ kind: "image", filename: asset.fileName ?? "photo" });
-        setMapping({});
-        setRows(extracted.rows.length > 0 ? extracted.rows : [{ ...EMPTY_IMPORT_ROW }]);
-        setFilters([]);
-        setSkipped(new Set());
-        if (!newListName) setNewListName("Photographed leads");
-        if (extracted.warnings.length) {
-          Alert.alert("Check before importing", extracted.warnings.join("\n\n"));
-        }
-      } catch (error) {
-        const message =
-          error instanceof OcrUnavailableError || error instanceof OcrFailedError
-            ? error.message
-            : "Could not read that picture.";
-        Alert.alert("Extraction failed", message);
-      } finally {
-        setBusy(null);
-      }
-    },
-    [ocrReady, newListName],
-  );
 
   /* --------------------------------------------------------- edit rows --- */
 
@@ -399,40 +340,12 @@ export default function ImportScreen() {
                   onPress={pickSpreadsheet}
                   fullWidth
                 />
-                <Button
-                  label="Photograph a lead sheet"
-                  icon="camera"
-                  variant="secondary"
-                  onPress={() => void pickImage("camera")}
-                  fullWidth
-                  style={s.pillSecondary}
-                />
-                <Button
-                  label="Pick a screenshot"
-                  icon="images"
-                  variant="secondary"
-                  onPress={() => void pickImage("library")}
-                  fullWidth
-                  style={s.pillSecondary}
-                />
               </View>
 
               <View style={{ gap: spacing.sm, marginTop: spacing.xl }}>
                 <View style={s.capabilityRow}>
                   <Ionicons name="checkmark-circle" size={15} color={colors.neon} />
                   <Text style={s.capability}>CSV and XLSX always work, no setup.</Text>
-                </View>
-                <View style={s.capabilityRow}>
-                  <Ionicons
-                    name={ocrReady ? "checkmark-circle" : "information-circle-outline"}
-                    size={15}
-                    color={ocrReady ? colors.neon : colors.hudMuted}
-                  />
-                  <Text style={s.capability}>
-                    {ocrReady
-                      ? "Picture import is ready."
-                      : "Picture import needs a Claude API key. Add one in Settings."}
-                  </Text>
                 </View>
               </View>
             </View>
@@ -702,7 +615,6 @@ const s = StyleSheet.create({
   capabilityRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   capability: { flex: 1, color: colors.hudMuted, fontSize: 12 },
   // The other ways in: the same pill shape as the main button, without the glow.
-  pillSecondary: { height: 48, borderRadius: 24 },
 
   fileCard: { flexDirection: "row", alignItems: "center", gap: spacing.md, padding: 14 },
   fileIcon: {
