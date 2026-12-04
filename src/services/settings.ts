@@ -1,7 +1,7 @@
 import { eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { settings } from "@/db/schema";
-import { DEFAULT_MAX_ATTEMPTS } from "@/lib/dialing/rules";
+import { FREE_LIMITS, isProCached } from "@/lib/entitlements/freeTier";
 import { setDefaultPhoneRegion } from "@/lib/phone";
 
 /**
@@ -78,9 +78,10 @@ export type AppSettings = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  maxAttempts: DEFAULT_MAX_ATTEMPTS,
-  betweenCallDelay: 2,
-  ringDuration: 25,
+  // Inside the free plan's limits, so a new user starts on settings they keep.
+  maxAttempts: 1,
+  betweenCallDelay: 5,
+  ringDuration: 11,
   dialingMode: "fast",
   shuffleEnabled: false,
   explorationEnabled: true,
@@ -151,7 +152,27 @@ function sanitize(input: Record<string, unknown>): AppSettings {
   };
 }
 
+/**
+ * The settings in force: the saved ones, held inside the free plan's limits
+ * for a free user. The saved values are never overwritten, so upgrading brings
+ * back exactly what was chosen.
+ */
 export function getSettings(): AppSettings {
+  const stored = getStoredSettings();
+  if (isProCached()) return stored;
+  return {
+    ...stored,
+    maxAttempts: Math.min(stored.maxAttempts, FREE_LIMITS.maxAttemptsPerLead),
+    betweenCallDelay: Math.min(
+      Math.max(stored.betweenCallDelay, FREE_LIMITS.minCallDelay),
+      FREE_LIMITS.maxCallDelay,
+    ),
+    ringDuration: Math.min(stored.ringDuration, FREE_LIMITS.maxRingDuration),
+  };
+}
+
+/** The settings as saved, before any plan limit. */
+export function getStoredSettings(): AppSettings {
   const rows = getDb()
     .select()
     .from(settings)
@@ -169,7 +190,7 @@ export function getSettings(): AppSettings {
 
 export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   const db = getDb();
-  const next = sanitize({ ...getSettings(), ...patch });
+  const next = sanitize({ ...getStoredSettings(), ...patch });
   const now = Math.floor(Date.now() / 1000);
 
   for (const key of KEYS) {

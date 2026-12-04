@@ -6,6 +6,17 @@ import { isPhoneSuppressed } from "@/lib/dialing/engine";
 import { parsePhone } from "@/lib/phone";
 import { decorate } from "@/services/leads";
 import { beginCallDiagnostics, recordCallStep } from "@/lib/calling/diagnostics";
+import { classifyCallEnding } from "@/lib/calling/endings";
+import {
+  callLimitResult,
+  checkCallAllowed,
+  isListLocked,
+  listLockedResult,
+  type ListLockedResult,
+  recordFreeCall,
+  refundFreeCall,
+  type CallLimitResult,
+} from "@/lib/entitlements/freeTier";
 import { assertDialable } from "@/lib/dialing/engine";
 import { invalidatePickupModel } from "@/lib/dialing/history";
 import type { Outcome, Temperature } from "@/lib/dialing/outcomes";
@@ -37,7 +48,7 @@ import { suppressPhone } from "./suppression";
  * exactly as it did on the server.
  */
 
-export type CallError = { ok: false; code: string; message: string };
+export type CallError = { ok: false; code: string; message: string } | CallLimitResult | ListLockedResult;
 export type CallStarted = { ok: true; attempt: CallAttempt; phone: string };
 
 /** The attempt currently out at the dialer, if any. */
@@ -117,7 +128,20 @@ function applyCallStatus(attemptId: number, update: CallStatusUpdate): void {
   if (Object.keys(patch).length === 0) return;
 
   try {
+    const before = update.errorMessage ? getAttempt(attemptId) : null;
     getDb().update(callAttempts).set(patch).where(eq(callAttempts.id, attemptId)).run();
+
+    // A fault before anyone answered is ours, not the user's: the free call it
+    // used is given back. Only on the first error reported for the attempt.
+    if (
+      before &&
+      before.errorMessage === null &&
+      before.answeredAt === null &&
+      update.answeredAt === undefined &&
+      classifyCallEnding(update.errorCode).kind === "error"
+    ) {
+      refundFreeCall();
+    }
   } catch {
     // Status is a nicety; the attempt record itself is already correct.
   }
@@ -251,6 +275,13 @@ export async function startCall(params: {
     return { ok: false, code: check.reason, message: check.message };
   }
 
+  // The free plan's limits, checked before anything is written or dialed.
+  if (isListLocked(check.lead.listId)) return listLockedResult();
+  if (!checkCallAllowed().allowed) {
+    recordCallStep("startCall returned", { ok: false, code: "call_limit" });
+    return callLimitResult();
+  }
+
   const { lead, phone } = check;
   const now = Math.floor(Date.now() / 1000);
   const attemptNumber = lead.attemptCount + 1;
@@ -327,6 +358,8 @@ export async function startCall(params: {
     .set({ attemptCount: attemptNumber, lastCallAt: now, updatedAt: now })
     .where(eq(leads.id, leadId))
     .run();
+  // And from the same moment, against the free plan.
+  recordFreeCall();
 
   recordCallStep("startCall returned", {
     ok: true,
@@ -376,6 +409,8 @@ export async function redialCall(params: {
   if (!check.ok) {
     return { ok: false, code: check.reason, message: check.message };
   }
+  // Same reason: a redial the free plan refuses must leave the open call alone.
+  if (!checkCallAllowed().allowed) return callLimitResult();
 
   const now = Math.floor(Date.now() / 1000);
   db.update(callAttempts)
@@ -647,7 +682,8 @@ export function cancelAttempt(attemptId: number): boolean {
 
 export type QuickDialResult =
   | { ok: true; phone: string }
-  | { ok: false; code: string; message: string };
+  | { ok: false; code: string; message: string }
+  | CallLimitResult;
 
 /**
  * Dial a number that is not a lead.
@@ -679,12 +715,17 @@ export async function dialNumber(
     };
   }
 
+  // A quick dial is a real call, so it uses a free call like any other;
+  // otherwise the keypad would be a way round the limit.
+  if (!checkCallAllowed().allowed) return callLimitResult();
+
   const provider = getCallProvider();
   const ready = await provider.preflight(parsed.e164);
   if (!ready.ok) return { ok: false, code: ready.code, message: ready.message };
 
   const placed = await provider.placeCall({ phone: parsed.e164, onStatus });
   if (!placed.ok) return { ok: false, code: placed.code, message: placed.message };
+  recordFreeCall();
 
   return { ok: true, phone: parsed.e164 };
 }

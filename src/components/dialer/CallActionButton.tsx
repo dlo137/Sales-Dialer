@@ -12,7 +12,7 @@ import { colors } from "@/theme";
  *   hangUp   a call is live; red stop, pressing hangs up (the attempt stays open)
  *   redial   the call is over but has no outcome yet
  */
-export type CallAction = "call" | "paused" | "calling" | "hangUp" | "redial";
+export type CallAction = "call" | "paused" | "calling" | "hangUp" | "redial" | "next";
 
 const SIZE = 84;
 
@@ -22,6 +22,7 @@ const LOOK: Record<CallAction, { icon: keyof typeof Ionicons.glyphMap | null; la
   calling: { icon: null, label: "Calling…" },
   hangUp: { icon: "stop", label: "End" },
   redial: { icon: "refresh", label: "Redial" },
+  next: { icon: "play-skip-forward", label: "Next" },
 };
 
 export function CallActionButton({

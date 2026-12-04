@@ -20,7 +20,7 @@ function build(count: number, commentedShare: number) {
   db.delete(callAttempts).run();
   db.delete(leads).run();
   db.delete(leadLists).run();
-  updateSettings({ ...DEFAULT_SETTINGS, shuffleEnabled: false });
+  updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, shuffleEnabled: false });
   const listId = db
     .insert(leadLists)
     .values({ name: "Perf", createdAt: now, updatedAt: now })
@@ -82,7 +82,7 @@ const FIXTURE_TIMEOUT = 30_000;
  */
 describe("the cost of a ranked refresh", { timeout: FIXTURE_TIMEOUT }, () => {
   beforeEach(() => {
-    updateSettings({ ...DEFAULT_SETTINGS, shuffleEnabled: false });
+    updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, shuffleEnabled: false });
   });
 
   it("stays cheap on a list a team has partly worked", () => {

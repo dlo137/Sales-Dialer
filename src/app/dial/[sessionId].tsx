@@ -24,7 +24,6 @@ import { ListProgress } from "@/components/dialer/ListProgress";
 import { hud } from "@/components/dialer/surfaces";
 import { Pill } from "@/components/Pill";
 import { UpNextList } from "@/components/dialer/UpNextList";
-import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { FollowUpModal } from "@/components/FollowUpModal";
 import { callSeconds, deriveCallStatus, statusPill } from "@/lib/dialing/callStatus";
 import { OUTCOME_LIST, TEMPERATURES, type Outcome, type Temperature } from "@/lib/dialing/outcomes";
@@ -38,6 +37,8 @@ import {
 } from "@/lib/format";
 import { describeCallProvider, getCallProvider, getLastTwilioFailure } from "@/lib/calling";
 import { endingFromMessage } from "@/lib/calling/endings";
+import { checkCallAllowed } from "@/lib/entitlements/freeTier";
+import { showPaywall, useFreeTier } from "@/lib/entitlements/useFreeTier";
 import { useQuery } from "@/lib/use-query";
 import {
   cancelAttempt,
@@ -132,6 +133,7 @@ export default function DialerScreen() {
   /** Outcome the dialer recorded on the user's behalf, shown so it is not a surprise. */
   const [autoOutcome, setAutoOutcome] = useState<string | null>(null);
   const dialingRef = useRef(false);
+  const plan = useFreeTier();
 
   const lead = snapshot?.currentLead ?? null;
   const session = snapshot?.session ?? null;
@@ -215,9 +217,30 @@ export default function DialerScreen() {
 
   /* -------------------------------------------------------------- call --- */
 
+  /**
+   * The free calls are used up. Nothing more dials on its own: the countdown
+   * stops, and an automatic session is paused rather than ended, so it picks
+   * up where it was once the user upgrades and taps Resume. No attempt is
+   * left open, because this only runs between calls.
+   */
+  const stopForCallLimit = useCallback(
+    (reason: "call_limit" | "list_limit" = "call_limit") => {
+      setCountdown(null);
+      setCallPhase("idle");
+      if (mode !== "manual") setSessionStatus(sessionId, "paused");
+      refresh();
+      showPaywall(reason);
+    },
+    [mode, sessionId, refresh],
+  );
+
   const placeCall = useCallback(
     async (line: "primary" | "secondary" = "primary") => {
       if (dialingRef.current || !lead) return;
+      if (!checkCallAllowed().allowed) {
+        stopForCallLimit();
+        return;
+      }
       dialingRef.current = true;
       setCountdown(null);
 
@@ -247,11 +270,19 @@ export default function DialerScreen() {
         dialingRef.current = false;
       }
 
+      if (!result.ok && (result.code === "call_limit" || result.code === "list_locked")) {
+        // A locked list is one made past the free plan's first.
+        stopForCallLimit(result.code === "list_locked" ? "list_limit" : "call_limit");
+        return;
+      }
+
       if (!result.ok) {
         // The call never started, so nothing may look live. `result.message`
         // now carries Twilio's own code and text.
         setCallPhase("idle");
-        const failure = getLastTwilioFailure();
+        // Only a Twilio failure belongs to this press. A refusal from our own
+        // rules (attempt limit, Do Not Call) must not borrow the last call's code.
+        const failure = result.code.startsWith("twilio_") ? getLastTwilioFailure() : null;
         const detail = failure
           ? `${result.message}
 
@@ -271,7 +302,7 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
       setElapsed(0);
       refresh();
     },
-    [lead, sessionId, refresh, haptic, liveAttempt],
+    [lead, sessionId, refresh, haptic, liveAttempt, stopForCallLimit],
   );
 
   /* ------------------------------------------------------- disposition --- */
@@ -338,12 +369,15 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
        */
       if (result?.next.kind === "retry") {
         stayOnLead(result.next.line, result.next.reason);
-        return;
+      } else {
+        advance();
       }
 
-      advance();
+      // That was the last free call: its outcome is saved, so now the paywall,
+      // and no countdown to a call that would only be refused.
+      if (!checkCallAllowed().allowed) stopForCallLimit();
     },
-    [liveAttempt, note, elapsed, advance, haptic, stayOnLead],
+    [liveAttempt, note, elapsed, advance, haptic, stayOnLead, stopForCallLimit],
   );
 
   /**
@@ -591,6 +625,19 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
         ? "pulse"
         : "flat";
 
+  /**
+   * Whether this lead can be dialed again. On a 1-attempt limit it never can,
+   * so a finished call offers Next instead of a Redial that would be refused.
+   */
+  const redialLine = lead && callOver ? nextLineFor(lead.id) : null;
+
+  /** Leave a finished call with no outcome, counted, and go to the next lead. */
+  function moveOn() {
+    if (liveAttempt) endAttemptUnrecorded(liveAttempt.id);
+    haptic(Haptics.ImpactFeedbackStyle.Light);
+    advance();
+  }
+
   function hangUp() {
     // Ends the call and stamps its end time, which stops the timer even when
     // the phone app carried the call and will never report it ending. The
@@ -620,7 +667,9 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
     : callPhase === "starting"
       ? { action: "calling", onPress: () => {} }
       : callOver
-        ? { action: "redial", onPress: () => void placeCall() }
+        ? redialLine
+          ? { action: "redial", onPress: () => void placeCall(redialLine) }
+          : { action: "next", accessibilityLabel: "Next lead", onPress: moveOn }
         : { action: "hangUp", accessibilityLabel: "Hang up", onPress: hangUp };
 
   // Speaker only exists where the app carries the audio, and only while the
@@ -687,6 +736,16 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
             Session #{session.id} · {paused ? "Paused" : titleCase(mode)}
             {steppedBack ? " · stepped back" : ""}
           </Body>
+          {plan.pro ? null : (
+            <Pressable onPress={() => showPaywall("upgrade")} accessibilityRole="button" hitSlop={6}>
+              <Body
+                style={{ fontSize: 11, color: plan.callsRemaining > 0 ? colors.warning : colors.danger }}
+                numberOfLines={1}
+              >
+                {plan.callsRemaining} of {plan.maxCalls} free calls left
+              </Body>
+            </Pressable>
+          )}
         </View>
 
         {/* Pausing is gone from here, but a session paused before (or
@@ -799,8 +858,6 @@ Twilio-named modules: ${
               </Body>
             </Pressable>
           ) : null}
-
-          {settings.callDiagnostics ? <CallDiagnosticsPanel /> : null}
 
           <ListProgress
             name={list?.name ?? "Dialing"}

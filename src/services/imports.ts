@@ -6,6 +6,8 @@ import { DEFAULT_TEMPERATURE } from "@/lib/dialing/outcomes";
 import { parsePhone } from "@/lib/phone";
 import { parseFollowUp } from "@/lib/imports/followUp";
 import type { ImportRowInput } from "@/lib/imports/types";
+import type { ListLimitResult } from "@/lib/entitlements/freeTier";
+import { checkListAllowed, isListLocked, listLimitResult } from "@/lib/entitlements/freeTier";
 import { createList } from "./lists";
 import { phoneIndexForList } from "./leads";
 import { getSuppressedSet } from "./suppression";
@@ -42,6 +44,7 @@ export type CommitInput = {
 };
 
 export type CommitResult = {
+  ok: true;
   listId: number;
   listName: string;
   imported: number;
@@ -97,18 +100,25 @@ function toLeadValues(listId: number, row: ImportRowInput, now: number) {
   };
 }
 
-export function commitImport(input: CommitInput): CommitResult {
+export function commitImport(input: CommitInput): CommitResult | ListLimitResult {
   const db = getDb();
   const now = Math.floor(Date.now() / 1000);
 
-  const list = input.listId
-    ? { id: input.listId, name: "" }
-    : createList({
-        name: input.newListName!.trim(),
-        description: input.description,
-        sourceType: input.sourceType,
-        originalFilename: input.originalFilename,
-      });
+  // Checked before anything is analyzed or written: a free user importing
+  // into their one list is fine, a second list is not.
+  let list: { id: number; name: string };
+  if (input.listId) {
+    if (isListLocked(input.listId)) return listLimitResult();
+    list = { id: input.listId, name: "" };
+  } else {
+    if (!checkListAllowed().allowed) return listLimitResult();
+    list = createList({
+      name: input.newListName!.trim(),
+      description: input.description,
+      sourceType: input.sourceType,
+      originalFilename: input.originalFilename,
+    });
+  }
 
   const { rows: analyzed, summary } = analyzeForList(input.rows, list.id);
 
@@ -184,6 +194,7 @@ export function commitImport(input: CommitInput): CommitResult {
   });
 
   return {
+    ok: true,
     listId: list.id,
     listName: list.name,
     imported,

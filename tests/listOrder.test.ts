@@ -49,7 +49,7 @@ beforeEach(() => {
   db.delete(leads).run();
   db.delete(leadLists).run();
   db.delete(suppressionList).run();
-  updateSettings({ ...DEFAULT_SETTINGS, shuffleEnabled: false, explorationEnabled: false });
+  updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, shuffleEnabled: false, explorationEnabled: false });
   invalidatePickupModel();
   tail = 0;
 
@@ -84,7 +84,7 @@ describe("the order a list opens in", () => {
     seed("Booked by a teammate", { notes: "VM LEFT", coworkerNotes: JSON.stringify({ DW: "booked" }) });
     seed("Marked DNC", { notes: "VM LEFT", isDnc: true });
     seed("Completed", { notes: "VM LEFT", status: "completed" });
-    seed("Out of attempts", { notes: "VM LEFT", attemptCount: DEFAULT_SETTINGS.maxAttempts });
+    seed("Out of attempts", { notes: "VM LEFT", attemptCount: 2 });
     seed("No number", { notes: "VM LEFT", phonePrimary: null });
     seed("Untouched", {});
 
@@ -116,7 +116,7 @@ describe("the order a list opens in", () => {
     for (let i = 0; i < 60; i++) {
       seed(`Lead ${i}`, i % 5 === 0 ? { notes: notes[(i / 5) % notes.length] } : {});
     }
-    seed("Out of attempts", { attemptCount: DEFAULT_SETTINGS.maxAttempts });
+    seed("Out of attempts", { attemptCount: 2 });
 
     const whole = listNames();
     const paged: string[] = [];

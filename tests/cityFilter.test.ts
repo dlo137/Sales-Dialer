@@ -36,7 +36,7 @@ beforeEach(() => {
   db.delete(dialingSessions).run();
   db.delete(leads).run();
   db.delete(leadLists).run();
-  updateSettings(DEFAULT_SETTINGS);
+  updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2 });
 
   const now = NOW();
   listId = db

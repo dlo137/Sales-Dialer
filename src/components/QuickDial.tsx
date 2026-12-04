@@ -10,6 +10,8 @@ import { DIAL_KEYS } from "@/components/dialpad/keys";
 import { NUMBER_ROW_HEIGHT, NumberDisplay, PROMPT_HEIGHT } from "@/components/dialpad/NumberDisplay";
 import { useQuery } from "@/lib/use-query";
 import { formatAsYouType } from "@/lib/phone";
+import { checkCallAllowed } from "@/lib/entitlements/freeTier";
+import { showPaywall } from "@/lib/entitlements/useFreeTier";
 import { dialNumber, endQuickDial } from "@/services/calls";
 import { getSettings } from "@/services/settings";
 import { colors, spacing } from "@/theme";
@@ -122,6 +124,10 @@ export function QuickDial({
 
   async function call() {
     tick(Haptics.ImpactFeedbackStyle.Heavy);
+    if (!checkCallAllowed().allowed) {
+      showPaywall("call_limit");
+      return;
+    }
     setBusy(true);
     setStatus(null);
 
@@ -140,7 +146,8 @@ export function QuickDial({
 
     // A number that couldn't be called at all stays, so it can be corrected.
     if (!result.ok) {
-      Alert.alert("Cannot call", result.message);
+      if (result.code === "call_limit") showPaywall("call_limit");
+      else Alert.alert("Cannot call", result.message);
       return;
     }
 

@@ -23,6 +23,7 @@ import { useQuery } from "@/lib/use-query";
 import type { PriorityTier } from "@/lib/dialing/priority";
 import { parseCoworkerNotes } from "@/lib/imports/coworkers";
 import { citiesForList, queryLeads, type LeadRow } from "@/services/leads";
+import { showPaywall } from "@/lib/entitlements/useFreeTier";
 import { deleteList, duplicateList, getListWithStats, updateList } from "@/services/lists";
 import { exportCallHistoryCsv, exportFilename, exportListToCsv } from "@/services/export";
 import { moveToNextLead, startOrResumeSession } from "@/services/sessions";
@@ -104,6 +105,40 @@ export default function ListScreen() {
     );
   }
 
+  // Past the free plan's one list: kept, but nothing in it can be used until
+  // Pro. Deleting it is still allowed, so it can make way.
+  if (list.locked) {
+    return (
+      <EmptyState
+        icon="lock-closed-outline"
+        title={`${list.name} is locked`}
+        description="The free plan includes 1 lead list. Upgrade to Pro to use this one."
+        action={
+          <View style={{ gap: spacing.sm, alignItems: "center" }}>
+            <Button label="Unlock with Pro" icon="sparkles" onPress={() => showPaywall("list_limit")} />
+            <Button
+              label="Delete list"
+              variant="ghost"
+              onPress={() =>
+                Alert.alert("Delete this list?", "Its leads are deleted with it.", [
+                  { text: "Cancel", style: "cancel" },
+                  {
+                    text: "Delete",
+                    style: "destructive",
+                    onPress: () => {
+                      deleteList(listId);
+                      router.back();
+                    },
+                  },
+                ])
+              }
+            />
+          </View>
+        }
+      />
+    );
+  }
+
   function startDialing() {
     const session = startOrResumeSession(listId, undefined, cities);
     moveToNextLead(session.id, false);
@@ -147,7 +182,9 @@ export default function ListScreen() {
         text: "Duplicate",
         onPress: () => {
           const copy = duplicateList(listId);
-          if (copy) router.replace(`/list/${copy.id}`);
+          if (!copy) return;
+          if (copy.ok) router.replace(`/list/${copy.list.id}`);
+          else showPaywall("list_limit");
         },
       },
       {

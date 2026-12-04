@@ -83,6 +83,37 @@ const ENDINGS: Record<string, CallEnding> = {
     fault: false,
     suggestedOutcome: "bad_number",
   },
+  // Twilio refusing the number in <Dial>. These come after the call has
+  // started ringing on our side, so they used to read as an unknown fault and
+  // left the dialer stuck on a lead with nothing left to try.
+  "13223": {
+    kind: "bad_number",
+    label: "Invalid number",
+    detail: "That number is not in a valid format.",
+    fault: false,
+    suggestedOutcome: "bad_number",
+  },
+  "13224": {
+    kind: "bad_number",
+    label: "Invalid number",
+    detail: "That number can't be called. It is invalid or not supported.",
+    fault: false,
+    suggestedOutcome: "bad_number",
+  },
+  "13226": {
+    kind: "bad_number",
+    label: "Invalid number",
+    detail: "That number has an invalid country code.",
+    fault: false,
+    suggestedOutcome: "bad_number",
+  },
+  "21211": {
+    kind: "bad_number",
+    label: "Invalid number",
+    detail: "That number is not a valid phone number.",
+    fault: false,
+    suggestedOutcome: "bad_number",
+  },
 };
 
 /** What a Twilio code means, or a generic fault when it is not a known ending. */

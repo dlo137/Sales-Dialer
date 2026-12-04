@@ -2,12 +2,13 @@ import { Ionicons } from "@expo/vector-icons";
 import { Pressable, StyleSheet, Text, type StyleProp, type ViewStyle } from "react-native";
 import { colors } from "@/theme";
 
-export type PillTone = "neutral" | "accent" | "danger";
+export type PillTone = "neutral" | "accent" | "danger" | "gold";
 
 const TONES: Record<PillTone, { fg: string; border: string }> = {
   neutral: { fg: colors.text, border: colors.hudLightBorder },
   accent: { fg: colors.bubbleAccent, border: colors.bubbleAccent },
   danger: { fg: colors.danger, border: colors.danger },
+  gold: { fg: colors.gold, border: colors.gold },
 };
 
 /** A rounded outline button, tinted by what it does. 36pt tall unless `style` says otherwise. */

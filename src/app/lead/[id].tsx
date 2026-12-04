@@ -9,6 +9,8 @@ import { FollowUpModal } from "@/components/FollowUpModal";
 import { hud } from "@/components/dialer/surfaces";
 import { Pill } from "@/components/Pill";
 import { AttemptBadge, Button, EmptyState, GlowCard, Input, StatusBadge } from "@/components/ui";
+import { checkCallAllowed } from "@/lib/entitlements/freeTier";
+import { showPaywall } from "@/lib/entitlements/useFreeTier";
 import { nextLineFor, startCall } from "@/services/calls";
 import { OUTCOME_LIST, TEMPERATURES, type Temperature } from "@/lib/dialing/outcomes";
 import { addressLines, formatAddress, formatDateTime, formatDuration, titleCase } from "@/lib/format";
@@ -98,6 +100,10 @@ export default function LeadScreen() {
    * eligibility, attempt-counting and provider rules as everything else.
    */
   async function call() {
+    if (!checkCallAllowed().allowed) {
+      showPaywall("call_limit");
+      return;
+    }
     // The same rule the dialer follows: the main number until its attempts are
     // spent, then the alternate. Calling from here used to always take the
     // main number, so a lead already tried twice got a third attempt on it.
@@ -112,7 +118,9 @@ export default function LeadScreen() {
 
     const result = await startCall({ leadId, line });
     if (!result.ok) {
-      Alert.alert("Cannot call", result.message);
+      if (result.code === "call_limit") showPaywall("call_limit");
+      else if (result.code === "list_locked") showPaywall("list_limit");
+      else Alert.alert("Cannot call", result.message);
       refresh();
       return;
     }

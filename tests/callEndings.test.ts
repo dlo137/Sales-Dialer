@@ -70,3 +70,13 @@ describe("reading an ending back off a stored message", () => {
     expect(endingFromMessage("something went wrong")).toBeNull();
   });
 });
+
+describe("numbers Twilio refuses to dial", () => {
+  it.each(["13223", "13224", "13226", "21211"])("reads %s as a bad number, so Fast mode moves on", (code) => {
+    const ending = classifyCallEnding(code);
+    expect(ending.kind).toBe("bad_number");
+    expect(ending.fault).toBe(false);
+    expect(ending.suggestedOutcome).toBe("bad_number");
+    expect(endingFromMessage(`[${code}] Dial: invalid number`)?.suggestedOutcome).toBe("bad_number");
+  });
+});

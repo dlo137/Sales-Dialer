@@ -5,6 +5,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FadeIn, useFocusCount } from "@/components/FadeIn";
 import { FollowUpCard } from "@/components/follow-ups/FollowUpCard";
 import { Button, EmptyState } from "@/components/ui";
+import { checkCallAllowed } from "@/lib/entitlements/freeTier";
+import { showPaywall } from "@/lib/entitlements/useFreeTier";
 import { useQuery } from "@/lib/use-query";
 import { nextLineFor, startCall } from "@/services/calls";
 import { upcomingFollowUps } from "@/services/lists";
@@ -27,6 +29,10 @@ export default function FollowUpsScreen() {
   const callLead = useCallback(
     async (leadId: number, phone: string | null) => {
       if (!phone) return;
+      if (!checkCallAllowed().allowed) {
+        showPaywall("call_limit");
+        return;
+      }
 
       // Same rule as the dialer and the lead screen.
       const line = nextLineFor(leadId);
@@ -38,7 +44,9 @@ export default function FollowUpsScreen() {
       const result = await startCall({ leadId, line });
       refresh();
       if (!result.ok) {
-        Alert.alert("Cannot call", result.message);
+        if (result.code === "call_limit") showPaywall("call_limit");
+        else if (result.code === "list_locked") showPaywall("list_limit");
+        else Alert.alert("Cannot call", result.message);
         return;
       }
       Alert.alert("Call started", "Record what happened from the dialer.");

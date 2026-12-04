@@ -3,6 +3,12 @@ import { getDb } from "@/db";
 import { callAttempts, dialingSessions, leadLists, leads } from "@/db/schema";
 import { bucketForLead, isDialSignal, LEAD_BUCKETS, leadSignals, type LeadBucket } from "@/lib/dialing/buckets";
 import { TERMINAL_STATUS_SQL } from "@/lib/dialing/outcomes";
+import {
+  checkListAllowed,
+  listLimitResult,
+  unlockedListIds,
+  type ListLimitResult,
+} from "@/lib/entitlements/freeTier";
 import { bucketRows, endOfToday, inLiveList } from "./leads";
 import { getSettings } from "./settings";
 
@@ -13,6 +19,8 @@ export type ListWithStats = {
   sourceType: string;
   originalFilename: string | null;
   isArchived: boolean;
+  /** Past the free plan's one list: shown greyed out, unusable until Pro. */
+  locked: boolean;
   createdAt: number;
   updatedAt: number;
   totalLeads: number;
@@ -65,8 +73,16 @@ export function listsWithStats(includeArchived = false): ListWithStats[] {
     .all();
 
   const byList = new Map(aggregates.map((a) => [a.listId, a]));
+  const unlocked = unlockedListIds();
 
-  return lists.map((list) => {
+  // Usable lists first, locked ones last; most recently updated first within
+  // each. The sort is stable, so the query's order holds inside each group.
+  const ordered =
+    unlocked === null
+      ? lists
+      : [...lists].sort((a, b) => Number(!unlocked.has(a.id)) - Number(!unlocked.has(b.id)));
+
+  return ordered.map((list) => {
     const stats = byList.get(list.id);
     const totalLeads = stats?.totalLeads ?? 0;
     const remaining = stats?.remaining ?? 0;
@@ -79,6 +95,7 @@ export function listsWithStats(includeArchived = false): ListWithStats[] {
       sourceType: list.sourceType,
       originalFilename: list.originalFilename,
       isArchived: list.isArchived,
+      locked: unlocked !== null && !unlocked.has(list.id),
       createdAt: list.createdAt,
       updatedAt: list.updatedAt,
       totalLeads,
@@ -100,12 +117,19 @@ export function getListWithStats(id: number): ListWithStats | null {
   return listsWithStats(true).find((l) => l.id === id) ?? null;
 }
 
+export type LeadList = typeof leadLists.$inferSelect;
+export type ListCreated = { ok: true; list: LeadList };
+
+/**
+ * A new list. On the free plan a list past the first is still made, but
+ * locked: see `isListLocked`. Imports and duplicates check the limit first.
+ */
 export function createList(input: {
   name: string;
   description?: string | null;
   sourceType?: string;
   originalFilename?: string | null;
-}) {
+}): LeadList {
   const now = Math.floor(Date.now() / 1000);
   return getDb()
     .insert(leadLists)
@@ -143,10 +167,11 @@ export function deleteList(id: number): boolean {
  * Copy a list's leads into a fresh list, resetting call progress so the copy
  * can be worked from scratch. DNC leads are carried over as DNC — never reset.
  */
-export function duplicateList(id: number, newName?: string) {
+export function duplicateList(id: number, newName?: string): ListCreated | ListLimitResult | null {
   const db = getDb();
   const source = getList(id);
   if (!source) return null;
+  if (!checkListAllowed().allowed) return listLimitResult();
 
   const now = Math.floor(Date.now() / 1000);
   const copy = db
@@ -202,7 +227,7 @@ export function duplicateList(id: number, newName?: string) {
       .run();
   }
 
-  return copy;
+  return { ok: true, list: copy };
 }
 
 /** Dashboard counters. */

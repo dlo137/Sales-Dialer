@@ -45,7 +45,7 @@ beforeEach(() => {
   pretendNativeBuild();
   // Provider selection now reads a setting, so each test starts from the
   // default rather than from whatever the last one chose.
-  updateSettings(DEFAULT_SETTINGS);
+  updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2 });
 });
 
 afterEach(() => {

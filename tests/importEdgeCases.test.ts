@@ -9,7 +9,7 @@ import { applyMapping, detectMapping } from "@/lib/imports/mapping";
 import { parseCsvText } from "@/lib/imports/spreadsheet";
 import { parsePhone, splitPhoneCell } from "@/lib/phone";
 import { csvCell } from "@/services/export";
-import { commitImport } from "@/services/imports";
+import { commitImport } from "./helpers/commitImport";
 
 /**
  * The boundaries the import test sheets probe: odd phone formats, numbers

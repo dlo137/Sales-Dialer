@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { getDb } from "@/db";
 import { callAttempts, leadLists, leads } from "@/db/schema";
 import { parseCsvText } from "@/lib/imports/spreadsheet";
-import { commitImport } from "@/services/imports";
+import { commitImport } from "./helpers/commitImport";
 import { DEFAULT_SETTINGS, updateSettings } from "@/services/settings";
 import {
   collectCoworkerNotes,
@@ -145,7 +145,7 @@ describe("surviving the whole import, both paths", () => {
     db.delete(callAttempts).run();
     db.delete(leads).run();
     db.delete(leadLists).run();
-    updateSettings(DEFAULT_SETTINGS);
+    updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2 });
   });
 
   it("stores each colleague's own shorthand, spaces and symbols intact", () => {

@@ -12,7 +12,7 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     // Assets are `require`d the way Metro resolves them, which Node cannot do
     // on its own — without this the ringback's own asset require throws.
-    setupFiles: ["tests/helpers/assetRegistry.ts"],
+    setupFiles: ["tests/helpers/assetRegistry.ts", "tests/helpers/freeTierSetup.ts"],
   },
   resolve: {
     alias: [
@@ -26,6 +26,8 @@ export default defineConfig({
       // expo-audio is native; the microphone answer is faked so the provider's
       // permission gate can be driven through all three real outcomes.
       { find: /^expo-audio$/, replacement: path.resolve(process.cwd(), "tests/helpers/expoAudioStub.ts") },
+      // expo-secure-store is native; off-device the Keychain is a Map.
+      { find: /^expo-secure-store$/, replacement: path.resolve(process.cwd(), "tests/helpers/expoSecureStoreStub.ts") },
       { find: /^@\//, replacement: path.resolve(process.cwd(), "src") + "/" },
     ],
   },

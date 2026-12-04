@@ -13,6 +13,14 @@ import { useQuery } from "@/lib/use-query";
 import { describeCallProvider } from "@/lib/calling";
 import { switchRingback, type RingbackSound } from "@/lib/calling/ringtone";
 import {
+  FREE_LIMITS,
+  getDevPlan,
+  resetFreeCallCounter,
+  setDevPlan,
+  type DevPlan,
+} from "@/lib/entitlements/freeTier";
+import { showPaywall, useFreeTier } from "@/lib/entitlements/useFreeTier";
+import {
   getSettings,
   RING_DURATION_MAX,
   RING_DURATION_MIN,
@@ -35,6 +43,7 @@ export default function SettingsScreen() {
   const { settings, suppressed, callProvider } = data;
 
   const [newNumber, setNewNumber] = useState("");
+  const plan = useFreeTier();
 
   function set<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
     updateSettings({ [key]: value } as Partial<AppSettings>);
@@ -74,6 +83,23 @@ export default function SettingsScreen() {
       contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}
       keyboardShouldPersistTaps="handled"
     >
+      <Section title="PLAN">
+        <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
+          <View style={{ flex: 1 }}>
+            <Text style={s.rowLabel}>{plan.pro ? "Pro" : "Free plan"}</Text>
+            <Text style={[s.hint, { marginTop: 2 }]}>
+              {plan.pro
+                ? "Unlimited calls and lead lists."
+                : `${plan.callsRemaining} of ${plan.maxCalls} free calls left · ${plan.maxLists} lead list`}
+            </Text>
+          </View>
+          {plan.pro ? null : (
+            <Pill label="Upgrade" icon="arrow-up-circle" tone="gold" onPress={() => showPaywall("upgrade")} />
+          )}
+        </View>
+        {__DEV__ ? <DevPlanControls /> : null}
+      </Section>
+
       <Section title="DIALING">
         <Text style={s.rowLabel}>Place calls with</Text>
         <Segmented
@@ -114,7 +140,8 @@ export default function SettingsScreen() {
           value={settings.maxAttempts}
           onDecrement={() => bumpNumber("maxAttempts", -1, 1, 5)}
           onIncrement={() => bumpNumber("maxAttempts", 1, 1, 5)}
-          warn={settings.maxAttempts > 2 ? "Above the recommended limit of 2." : undefined}
+          incrementLocked={!plan.pro && settings.maxAttempts + 1 > FREE_LIMITS.maxAttemptsPerLead}
+          warn={settings.maxAttempts > FREE_LIMITS.maxAttemptsPerLead ? "Above Free Plan Limit" : undefined}
         />
 
         <Rule />
@@ -125,6 +152,8 @@ export default function SettingsScreen() {
           value={settings.betweenCallDelay}
           onDecrement={() => bumpNumber("betweenCallDelay", -1, 0, 300)}
           onIncrement={() => bumpNumber("betweenCallDelay", 1, 0, 300)}
+          decrementLocked={!plan.pro && settings.betweenCallDelay - 1 < FREE_LIMITS.minCallDelay}
+          incrementLocked={!plan.pro && settings.betweenCallDelay + 1 > FREE_LIMITS.maxCallDelay}
         />
 
         <Rule />
@@ -136,6 +165,7 @@ export default function SettingsScreen() {
           value={settings.ringDuration}
           onDecrement={() => bumpNumber("ringDuration", -1, RING_DURATION_MIN, RING_DURATION_MAX)}
           onIncrement={() => bumpNumber("ringDuration", 1, RING_DURATION_MIN, RING_DURATION_MAX)}
+          incrementLocked={!plan.pro && settings.ringDuration + 1 > FREE_LIMITS.maxRingDuration}
         />
 
         <Rule />
@@ -162,6 +192,7 @@ export default function SettingsScreen() {
               : " This build hands calls to the phone app, which plays its own ringing, so nothing here will sound until in-app calling is available."}
         </Text>
       </Section>
+
 
       <Section title="BEHAVIOR">
         <Toggle
@@ -294,6 +325,36 @@ export default function SettingsScreen() {
   );
 }
 
+/**
+ * Development builds only: pretend to be free or Pro, and start the free calls
+ * over. `__DEV__` is false in a production build, so none of this ships.
+ */
+function DevPlanControls() {
+  useFreeTier();
+  const current = getDevPlan();
+  const choices: { label: string; value: DevPlan }[] = [
+    { label: "Real", value: null },
+    { label: "Free", value: "free" },
+    { label: "Pro", value: "pro" },
+  ];
+  return (
+    <View style={{ marginTop: spacing.md }}>
+      <Text style={s.hint}>DEV · plan override</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.sm }}>
+        {choices.map((choice) => (
+          <Pill
+            key={choice.label}
+            label={choice.label}
+            tone={current === choice.value ? "accent" : "neutral"}
+            onPress={() => setDevPlan(choice.value)}
+          />
+        ))}
+        <Pill label="Reset free calls" icon="refresh" onPress={resetFreeCallCounter} />
+      </View>
+    </View>
+  );
+}
+
 /** A caps label over a glowing card, the way Follow-Ups groups its list. */
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -350,6 +411,8 @@ function Stepper({
   warn,
   onIncrement,
   onDecrement,
+  incrementLocked,
+  decrementLocked,
 }: {
   label: string;
   value: number;
@@ -358,32 +421,36 @@ function Stepper({
   warn?: string;
   onIncrement: () => void;
   onDecrement: () => void;
+  /** The next step up is a Pro value: greyed, and tapping opens the paywall. */
+  incrementLocked?: boolean;
+  decrementLocked?: boolean;
 }) {
+  const lockedColor = colors.textFaint;
   return (
     <View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
         <Text style={[s.rowLabel, { flex: 1, marginTop: 0 }]}>{label}</Text>
         <Pressable
-          onPress={onDecrement}
+          onPress={decrementLocked ? () => showPaywall("pro_setting") : onDecrement}
           hitSlop={8}
-          style={({ pressed }) => [s.stepButton, pressed && { opacity: 0.6 }]}
+          style={({ pressed }) => [s.stepButton, decrementLocked && s.stepLocked, pressed && { opacity: 0.6 }]}
           accessibilityRole="button"
-          accessibilityLabel={`Decrease ${label.toLowerCase()}`}
+          accessibilityLabel={`Decrease ${label.toLowerCase()}${decrementLocked ? ", Pro only" : ""}`}
         >
-          <Ionicons name="remove" size={18} color={colors.bubbleAccent} />
+          <Ionicons name="remove" size={18} color={decrementLocked ? lockedColor : colors.bubbleAccent} />
         </Pressable>
         <Text style={s.stepValue} accessibilityLiveRegion="polite">
           {value}
           {suffix ?? ""}
         </Text>
         <Pressable
-          onPress={onIncrement}
+          onPress={incrementLocked ? () => showPaywall("pro_setting") : onIncrement}
           hitSlop={8}
-          style={({ pressed }) => [s.stepButton, pressed && { opacity: 0.6 }]}
+          style={({ pressed }) => [s.stepButton, incrementLocked && s.stepLocked, pressed && { opacity: 0.6 }]}
           accessibilityRole="button"
-          accessibilityLabel={`Increase ${label.toLowerCase()}`}
+          accessibilityLabel={`Increase ${label.toLowerCase()}${incrementLocked ? ", Pro only" : ""}`}
         >
-          <Ionicons name="add" size={18} color={colors.bubbleAccent} />
+          <Ionicons name="add" size={18} color={incrementLocked ? lockedColor : colors.bubbleAccent} />
         </Pressable>
       </View>
       {hint ? <Text style={s.hint}>{hint}</Text> : null}
@@ -461,6 +528,7 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  stepLocked: { borderColor: colors.border, backgroundColor: colors.surfaceMuted },
   stepValue: { color: colors.text, fontSize: 18, fontWeight: "800", minWidth: 40, textAlign: "center", ...type.tabular },
 
   picker: { borderRadius: 19, borderColor: colors.hudLightBorder, backgroundColor: "transparent" },

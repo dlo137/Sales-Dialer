@@ -2,11 +2,12 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useMigrations } from "drizzle-orm/expo-sqlite/migrator";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, AppState, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import migrations from "../../drizzle/migrations";
 import { FloatingCall } from "@/components/FloatingCall";
 import { getDb } from "@/db";
+import { refreshEntitlement } from "@/lib/entitlements/freeTier";
 import { initSettings } from "@/services/settings";
 import { colors, spacing } from "@/theme";
 
@@ -27,6 +28,17 @@ export default function RootLayout() {
     initSettings();
     setReady(true);
   }, [success]);
+
+  // Ask the store about the plan at launch and whenever the app comes back.
+  // Never blocks: until it answers, the last known plan stands.
+  useEffect(() => {
+    if (!ready) return;
+    void refreshEntitlement();
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") void refreshEntitlement();
+    });
+    return () => sub.remove();
+  }, [ready]);
 
   if (error) {
     return (
@@ -69,6 +81,7 @@ export default function RootLayout() {
           // The header stays hidden; the title is what the next screen's back button says.
           options={{ title: "Session", headerShown: false, animation: "slide_from_bottom", gestureEnabled: false }}
         />
+        <Stack.Screen name="paywall" options={{ title: "Upgrade", presentation: "modal" }} />
       </Stack>
 
       {/* Outside the navigator on purpose: a call belongs to the app, not to

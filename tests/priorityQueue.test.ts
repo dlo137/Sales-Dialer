@@ -72,7 +72,7 @@ beforeEach(() => {
   db.delete(leads).run();
   db.delete(leadLists).run();
   db.delete(suppressionList).run();
-  updateSettings({ ...DEFAULT_SETTINGS, shuffleEnabled: false, explorationEnabled: false });
+  updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, shuffleEnabled: false, explorationEnabled: false });
   invalidatePickupModel();
   tail = 0;
 
@@ -250,7 +250,7 @@ describe("asking for only the top of the queue", () => {
 
   for (const [label, flags] of Object.entries(settings)) {
     it(`matches the full ranking, however many are asked for (${label})`, () => {
-      updateSettings({ ...DEFAULT_SETTINGS, ...flags });
+      updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, ...flags });
       for (let clock = 0; clock < 6; clock += 1) {
         const everyone = queueNames();
         for (const limit of [1, 3, 5, 12]) {
@@ -275,7 +275,7 @@ describe("asking for only the top of the queue", () => {
 
 describe("shuffle mode", () => {
   beforeEach(() => {
-    updateSettings({ ...DEFAULT_SETTINGS, shuffleEnabled: true, explorationEnabled: false });
+    updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, shuffleEnabled: true, explorationEnabled: false });
     for (let i = 0; i < 30; i += 1) seed(`Fresh ${String(i).padStart(2, "0")}`);
     seed("Mailbox", { notes: "vm left" });
   });
@@ -307,7 +307,7 @@ describe("shuffle mode", () => {
 
 describe("exploration", () => {
   beforeEach(() => {
-    updateSettings({ ...DEFAULT_SETTINGS, explorationEnabled: true });
+    updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, explorationEnabled: true });
     seed("No answer", { notes: "na" });
     seed("Mailbox", { notes: "vm left" });
     seed("Untouched", {});
@@ -361,7 +361,7 @@ describe("exploration", () => {
 
   it("does nothing when switched off", () => {
     clockWhere(true);
-    updateSettings({ ...DEFAULT_SETTINGS, explorationEnabled: false });
+    updateSettings({ ...DEFAULT_SETTINGS, maxAttempts: 2, explorationEnabled: false });
 
     expect(queueNames()[0]).toBe("Mailbox");
   });

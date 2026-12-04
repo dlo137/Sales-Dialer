@@ -26,6 +26,8 @@ export const colors = {
   successSoft: "#12291F",
   warning: "#E8A33D",
   warningSoft: "#2C2213",
+  /** Pro and upgrade prompts. */
+  gold: "#F5C542",
   danger: "#F0605F",
   dangerSoft: "#301719",
   info: "#4FB3E8",

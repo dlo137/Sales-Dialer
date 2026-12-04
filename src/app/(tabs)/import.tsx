@@ -28,6 +28,8 @@ import { startTrace } from "@/lib/debug";
 import { useQuery } from "@/lib/use-query";
 import { commitImport } from "@/services/imports";
 import { phoneIndexForList } from "@/services/leads";
+import { checkListAllowed } from "@/lib/entitlements/freeTier";
+import { showPaywall } from "@/lib/entitlements/useFreeTier";
 import { listsWithStats } from "@/services/lists";
 import { getLastFilterColumn, setLastFilterColumn } from "@/services/settings";
 import { getSuppressedSet } from "@/services/suppression";
@@ -143,6 +145,17 @@ export default function ImportScreen() {
   /* ---------------------------------------------------------- file pick -- */
 
   const pickSpreadsheet = useCallback(async () => {
+    // On the free plan with its one list made, an import can only add to that
+    // list. With nothing to add to, the paywall opens before any file is read.
+    if (!checkListAllowed().allowed) {
+      const existing = lists.find((list) => !list.locked);
+      if (!existing) {
+        showPaywall("list_limit");
+        return;
+      }
+      setTargetListId(existing.id);
+    }
+
     const trace = startTrace("import");
     trace("picker opened");
 
@@ -204,7 +217,7 @@ export default function ImportScreen() {
       setBusy(null);
       trace("spinner cleared");
     }
-  }, []);
+  }, [lists]);
 
   /* --------------------------------------------------------- edit rows --- */
 
@@ -281,6 +294,11 @@ export default function ImportScreen() {
           duplicateStrategy: strategy,
           rows: included.map((entry) => entry.row),
         });
+
+        if (!result.ok) {
+          showPaywall("list_limit");
+          return;
+        }
 
         const parts = [`${fmt(result.imported)} imported`];
         if (result.updated) parts.push(`${fmt(result.updated)} updated`);
@@ -504,7 +522,15 @@ export default function ImportScreen() {
         lists={lists}
         targetListId={targetListId}
         newListName={newListName}
-        onTarget={setTargetListId}
+        onTarget={(listId) => {
+          // Choosing "New list" is where a free user would make a second one.
+          if (listId === null && !checkListAllowed().allowed) {
+            setSheet(null);
+            showPaywall("list_limit");
+            return;
+          }
+          setTargetListId(listId);
+        }}
         onName={setNewListName}
         onClose={() => setSheet(null)}
       />

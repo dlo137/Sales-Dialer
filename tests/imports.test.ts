@@ -3,7 +3,8 @@ import { applyMapping, detectMapping, splitFullName } from "@/lib/imports/mappin
 import type { ImportRowInput } from "@/lib/imports/types";
 import { getDb } from "@/db";
 import { leadLists, leads, suppressionList } from "@/db/schema";
-import { analyzeForList, commitImport } from "@/services/imports";
+import { analyzeForList } from "@/services/imports";
+import { commitImport } from "./helpers/commitImport";
 import { suppressPhone } from "@/services/suppression";
 
 beforeEach(() => {

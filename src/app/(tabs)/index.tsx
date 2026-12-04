@@ -15,6 +15,8 @@ import { hud } from "@/components/dialer/surfaces";
 import { Pill } from "@/components/Pill";
 import { ListScopePicker } from "@/components/home/ListScopePicker";
 import { OutcomeBubbles, type BubbleData, type BubbleKey } from "@/components/home/OutcomeBubbles";
+import { isListLocked } from "@/lib/entitlements/freeTier";
+import { showPaywall } from "@/lib/entitlements/useFreeTier";
 import { useQuery } from "@/lib/use-query";
 import { formatRelative, pluralize } from "@/lib/format";
 import type { LeadBucket } from "@/lib/dialing/buckets";
@@ -145,7 +147,11 @@ export default function ListsScreen() {
     const list = createList({ name });
     setNewName("");
     setCreating(false);
-    router.push(`/list/${list.id}`);
+    Keyboard.dismiss();
+    // Past the free plan's one list it is made, but locked: it waits greyed
+    // out on this screen, and the paywall explains why.
+    if (isListLocked(list.id)) showPaywall("list_limit");
+    else router.push(`/list/${list.id}`);
   }
 
   return (
@@ -201,6 +207,7 @@ export default function ListsScreen() {
         <Text style={s.sectionLabel} accessibilityRole="header">
           LEAD LISTS
         </Text>
+        <View style={s.sectionActions}>
         <Pill
           label={creating ? "Cancel" : "New list"}
           icon={creating ? "close" : "add"}
@@ -208,6 +215,7 @@ export default function ListsScreen() {
           onPress={() => setCreating((v) => !v)}
           style={s.smallPill}
         />
+        </View>
       </View>
 
       {creating ? (
@@ -256,17 +264,22 @@ export default function ListsScreen() {
       ) : (
         data.lists.map((list) => {
           const finished = list.remaining === 0;
+          // Greyed out and every control opens the paywall instead.
+          const open = (go: () => void) => (list.locked ? () => showPaywall("list_limit") : go);
           return (
             <GlowCard
               key={list.id}
-              onPress={() => router.push(`/list/${list.id}`)}
-              style={s.card}
+              onPress={open(() => router.push(`/list/${list.id}`))}
+              style={[s.card, list.locked && s.lockedCard]}
               contentStyle={s.cardBody}
-              accessibilityLabel={`${list.name}, ${pluralize(list.totalLeads, "lead")}, ${list.uncalled} left to call`}
-              accessibilityHint="Opens the list"
+              accessibilityLabel={`${list.name}, ${pluralize(list.totalLeads, "lead")}, ${
+                list.locked ? "locked, Pro only" : `${list.uncalled} left to call`
+              }`}
+              accessibilityHint={list.locked ? "Opens the upgrade screen" : "Opens the list"}
             >
               <View style={s.listHeader}>
-                <Text style={s.listName} numberOfLines={1}>
+                {list.locked ? <Ionicons name="lock-closed" size={14} color={colors.textFaint} /> : null}
+                <Text style={[s.listName, list.locked && { color: colors.textFaint }]} numberOfLines={1}>
                   {list.name}
                 </Text>
                 <Text style={s.listCount}>{pluralize(list.totalLeads, "lead")}</Text>
@@ -295,6 +308,13 @@ export default function ListsScreen() {
               <View style={s.listActions}>
                 {finished ? (
                   <Pill label="Finished" icon="checkmark-circle" disabled onPress={() => {}} style={[s.actionPill, { flex: 1 }]} />
+                ) : list.locked ? (
+                  <Pill
+                    label="Unlock with Pro"
+                    icon="lock-closed"
+                    onPress={() => showPaywall("list_limit")}
+                    style={[s.actionPill, { flex: 1 }]}
+                  />
                 ) : (
                   <Button
                     label="Start Dialing"
@@ -305,7 +325,7 @@ export default function ListsScreen() {
                     style={{ flex: 1 }}
                   />
                 )}
-                <Pill label="Open" onPress={() => router.push(`/list/${list.id}`)} style={s.actionPill} />
+                <Pill label="Open" onPress={open(() => router.push(`/list/${list.id}`))} style={s.actionPill} />
               </View>
             </GlowCard>
           );
@@ -346,8 +366,10 @@ const s = StyleSheet.create({
   },
   sectionLabel: { color: colors.sectionLabel, fontSize: 13, fontWeight: "800", letterSpacing: 2.5, marginLeft: 4 },
   smallPill: { height: 32, borderRadius: 16, paddingHorizontal: 12 },
+  sectionActions: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
 
   card: { marginBottom: spacing.md },
+  lockedCard: { opacity: 0.45 },
   cardBody: { padding: 18 },
   fieldLabel: { color: colors.hudMuted, fontSize: 11, fontWeight: "700", letterSpacing: 2, marginBottom: 6 },
   input: { backgroundColor: colors.hudBackground, borderColor: colors.hudBorder, borderRadius: 14 },
