@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { ensureCallerIdOrPrompt } from "@/lib/callerId/prompt";
 import * as Sharing from "expo-sharing";
 import { Directory, File, Paths } from "expo-file-system";
 import { router, Stack, useLocalSearchParams } from "expo-router";
@@ -140,6 +141,8 @@ export default function ListScreen() {
   }
 
   function startDialing() {
+    // Nothing dials until the caller ID is verified; ask before the session starts.
+    if (!ensureCallerIdOrPrompt()) return;
     const session = startOrResumeSession(listId, undefined, cities);
     moveToNextLead(session.id, false);
     router.push(`/dial/${session.id}`);

@@ -27,13 +27,8 @@ const TRACE = "[trace] twilio-token";
 /** Tokens are cheap to mint, so they are kept short-lived. */
 const TOKEN_TTL_SECONDS = 60 * 60;
 
-/**
- * Identity carried in the grant until Supabase auth is wired up.
- *
- * Twilio scopes a call to this string, so once users sign in this should become
- * the Supabase user id — see `resolveIdentity` below, which already prefers it.
- */
-const DEV_IDENTITY = "dialer-dev-user";
+/** The identity every build used before sign-in; see the auth note below. */
+const LEGACY_IDENTITY = "dialer-dev-user";
 
 const REQUIRED_VARS = [
   "TWILIO_ACCOUNT_SID",
@@ -110,24 +105,18 @@ async function mintAccessToken(config: TwilioConfig, identity: string): Promise<
   return `${signingInput}.${base64Url(new Uint8Array(signature))}`;
 }
 
-/**
- * Whose token this is.
- *
- * `ctx.userClaims` is populated once the function runs under `auth: "user"`.
- * Until then every device shares the development identity. Switching this file
- * to authenticated users is a one-line change to the `auth` mode below; this
- * function already reads the real subject when one is present.
- */
-function resolveIdentity(ctx: { userClaims?: { sub?: string } | null }): string {
-  return ctx.userClaims?.sub ?? DEV_IDENTITY;
-}
-
 export default {
   fetch: withSupabase(
-    // The publishable key is a coarse "this came from our app" gate, not a user
-    // identity. Swap to `["user", "publishable"]` once sign-in exists.
-    { auth: "publishable", cors: "default" },
-    async (req: Request, ctx: { userClaims?: { sub?: string } | null }): Promise<Response> => {
+    // A signed-in (anonymous) user: the identity in the grant is their
+    // Supabase user id, which is how twilio-voice finds their caller ID
+    // (Twilio sends it back as `From: client:<identity>`).
+    //
+    // `publishable` keeps builds from before sign-in calling, under the old
+    // shared identity. twilio-voice can't tie those calls to a user, so they
+    // only go through with CALLER_ID_FALLBACK=shared. Drop it once every
+    // installed build signs in.
+    { auth: ["user", "publishable"], cors: "default" },
+    async (req, ctx): Promise<Response> => {
       console.log(`${TRACE}: invoked method=${req.method}`);
 
       if (req.method !== "POST") {
@@ -144,7 +133,7 @@ export default {
         );
       }
 
-      const identity = resolveIdentity(ctx);
+      const identity = ctx.userClaims?.id ?? LEGACY_IDENTITY;
 
       // The TwiML App SID is the link between this token and the Voice URL
       // Twilio will fetch. If calls never reach twilio-voice, this is the first

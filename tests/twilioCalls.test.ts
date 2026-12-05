@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { setCallerIdState } from "@/lib/callerId/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "@/db";
 import { callAttempts, leadLists, leads } from "@/db/schema";
@@ -65,6 +66,10 @@ beforeEach(() => {
     .values({ name: "Twilio", createdAt: now, updatedAt: now })
     .returning()
     .get().id;
+
+  // These tests are about the call itself; the caller-ID gate has its own
+  // (callerIdGate.test.ts). The shared-number fallback lets every call through.
+  setCallerIdState({ fallback: "shared" });
 
   placeCall.mockClear();
   preflight.mockClear();

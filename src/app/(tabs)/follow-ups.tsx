@@ -1,4 +1,5 @@
 import { router } from "expo-router";
+import { ensureCallerIdOrPrompt, promptCallerIdVerification } from "@/lib/callerId/prompt";
 import { useCallback } from "react";
 import { Alert, SectionList, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -33,6 +34,7 @@ export default function FollowUpsScreen() {
         showPaywall("call_limit");
         return;
       }
+      if (!ensureCallerIdOrPrompt()) return;
 
       // Same rule as the dialer and the lead screen.
       const line = nextLineFor(leadId);
@@ -46,6 +48,7 @@ export default function FollowUpsScreen() {
       if (!result.ok) {
         if (result.code === "call_limit") showPaywall("call_limit");
         else if (result.code === "list_locked") showPaywall("list_limit");
+        else if (result.code === "caller_id_unverified") promptCallerIdVerification();
         else Alert.alert("Cannot call", result.message);
         return;
       }

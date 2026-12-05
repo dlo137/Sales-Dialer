@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { ensureCallerIdOrPrompt } from "@/lib/callerId/prompt";
 import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
@@ -15,6 +16,7 @@ import { hud } from "@/components/dialer/surfaces";
 import { Pill } from "@/components/Pill";
 import { ListScopePicker } from "@/components/home/ListScopePicker";
 import { OutcomeBubbles, type BubbleData, type BubbleKey } from "@/components/home/OutcomeBubbles";
+import { PhoneRegistrationModal } from "@/components/home/PhoneRegistrationModal";
 import { isListLocked } from "@/lib/entitlements/freeTier";
 import { showPaywall } from "@/lib/entitlements/useFreeTier";
 import { useQuery } from "@/lib/use-query";
@@ -134,6 +136,9 @@ export default function ListsScreen() {
   };
 
   function startDialing(listId: number) {
+    // Before a session starts, not at its first call: nothing dials until the
+    // caller ID is verified (or the server falls back to the shared number).
+    if (!ensureCallerIdOrPrompt()) return;
     const session = startOrResumeSession(listId);
     // Pick a lead now, keeping the current one if it is still callable — this
     // is what makes leaving and returning resume rather than restart.
@@ -345,6 +350,9 @@ export default function ListsScreen() {
         </Pressable>
       ) : null}
       </ScrollView>
+
+      {/* First launch: asks for the user's number over this screen until one is saved. */}
+      <PhoneRegistrationModal />
     </View>
   );
 }

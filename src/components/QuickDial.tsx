@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { ensureCallerIdOrPrompt, promptCallerIdVerification } from "@/lib/callerId/prompt";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
@@ -128,6 +129,7 @@ export function QuickDial({
       showPaywall("call_limit");
       return;
     }
+    if (!ensureCallerIdOrPrompt()) return;
     setBusy(true);
     setStatus(null);
 
@@ -147,6 +149,7 @@ export function QuickDial({
     // A number that couldn't be called at all stays, so it can be corrected.
     if (!result.ok) {
       if (result.code === "call_limit") showPaywall("call_limit");
+      else if (result.code === "caller_id_unverified") promptCallerIdVerification();
       else Alert.alert("Cannot call", result.message);
       return;
     }

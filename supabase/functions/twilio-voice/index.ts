@@ -1,4 +1,7 @@
 import { withSupabase } from "npm:@supabase/server@^1";
+import { chooseCallerId, userIdFromClient, type CallerIdRow } from "../_shared/callerIdRules.ts";
+import { callerIdFallback, functionUrl, sharedCallerId, signedUrlsFor, twilioAuthToken } from "../_shared/env.ts";
+import { isValidTwilioSignature } from "../_shared/twilioSignature.ts";
 
 /**
  * The TwiML endpoint Twilio fetches when the mobile SDK starts a call.
@@ -8,10 +11,16 @@ import { withSupabase } from "npm:@supabase/server@^1";
  * TwiML that bridges the device to the destination number.
  *
  * This is the Voice Request URL of the TwiML App whose SID is baked into the
- * access token, so it is only reachable in that flow. It is nonetheless
- * unauthenticated (Twilio sends no Supabase credential), which is why it does
- * nothing but echo back a `<Dial>` for a number it has validated: it holds no
- * secrets, touches no database, and cannot itself place a call.
+ * access token. Twilio sends no Supabase credential, so the request is
+ * checked against its X-Twilio-Signature instead (once TWILIO_AUTH_TOKEN is
+ * set): the caller ID it returns is a user's phone number.
+ *
+ * The caller ID is chosen here, from the server's own rows: the user is the
+ * token identity Twilio sends back as `From: client:<user id>`, and their
+ * number is used only when it is verified and still their profile number.
+ * Nothing the app sends with the call can change it. Without one,
+ * CALLER_ID_FALLBACK decides: `block` (default) refuses the call, `shared`
+ * uses TWILIO_CALLER_ID.
  */
 
 /**
@@ -114,17 +123,11 @@ export default {
     // Twilio is the only caller and it carries no Supabase credential.
     // `verify_jwt = false` in config.toml keeps the platform gate off to match.
     { auth: "none", cors: "disabled" },
-    async (req: Request): Promise<Response> => {
+    async (req, ctx): Promise<Response> => {
       console.log(`${TRACE}: invoked method=${req.method}`);
 
       if (req.method !== "POST") {
         return reject("Method not allowed.", 405);
-      }
-
-      const callerId = Deno.env.get("TWILIO_CALLER_ID")?.trim();
-      if (!callerId || !E164.test(callerId)) {
-        console.error(`${TRACE}: TWILIO_CALLER_ID is missing or not E.164`);
-        return reject("This dialer is not configured.", 500);
       }
 
       let form: FormData;
@@ -132,6 +135,25 @@ export default {
         form = await req.formData();
       } catch {
         return reject("Malformed request.", 400);
+      }
+
+      const authToken = twilioAuthToken();
+      if (authToken) {
+        const fields = [...form.entries()].map(([key, value]) => [key, String(value)] as [string, string]);
+        const valid = await isValidTwilioSignature({
+          authToken,
+          signature: req.headers.get("x-twilio-signature"),
+          urls: signedUrlsFor("twilio-voice", req),
+          form: fields,
+        });
+        if (!valid) {
+          // If every call fails here, the TwiML App's Voice URL differs from
+          // functionUrl("twilio-voice"); set PUBLIC_FUNCTIONS_URL to match.
+          console.error(`${TRACE}: signature check failed`);
+          return reject("This request could not be verified.", 403);
+        }
+      } else {
+        console.warn(`${TRACE}: TWILIO_AUTH_TOKEN not set, signature not checked`);
       }
 
       // Everything Twilio sent, so a missing or misnamed `To` is obvious.
@@ -144,7 +166,46 @@ export default {
         console.error(`${TRACE}: no valid E.164 destination in request`);
         return reject("No valid destination number was supplied.", 400);
       }
-      console.log(`${TRACE}: destination resolved to=${destination} callerId=${callerId}`);
+      // Whose call this is, and so which number it may show.
+      const userId = userIdFromClient(String(form.get("From") ?? ""));
+      let row: CallerIdRow | null = null;
+      let profilePhone: string | null = null;
+      if (userId) {
+        const admin = ctx.supabaseAdmin;
+        const [rowResult, profileResult] = await Promise.all([
+          admin
+            .from("user_caller_ids")
+            .select("user_id, phone_e164, status, twilio_caller_id_sid")
+            .eq("user_id", userId)
+            .maybeSingle<CallerIdRow>(),
+          admin.from("profiles").select("phone_e164").eq("id", userId).maybeSingle<{ phone_e164: string | null }>(),
+        ]);
+        row = rowResult.data ?? null;
+        profilePhone = profileResult.data?.phone_e164 ?? null;
+      }
+      const choice = chooseCallerId({
+        row,
+        profilePhone,
+        fallback: callerIdFallback(),
+        sharedCallerId: sharedCallerId(),
+        hasUser: userId !== null,
+      });
+      if (choice.kind === "block") {
+        console.log(`${TRACE}: blocked, no usable caller ID reason=${choice.reason} user=${userId ?? "-"}`);
+        // 200, so Twilio speaks the message rather than reporting an app error.
+        return reject(choice.message, 200);
+      }
+      const callerId = choice.callerId;
+      console.log(
+        `${TRACE}: destination resolved to=${destination} callerId=${callerId} kind=${choice.kind}` +
+          (choice.kind === "shared" ? ` reason=${choice.reason}` : ""),
+      );
+
+      // The dialed leg reports back to call-status with the attestation it got.
+      const report = new URL(functionUrl("call-status"));
+      if (userId) report.searchParams.set("uid", userId);
+      report.searchParams.set("callerId", callerId);
+      report.searchParams.set("kind", choice.kind);
 
       // `answerOnBridge` keeps the parent call unanswered until the far end
       // picks up, so the caller hears ringing rather than silence and billing
@@ -154,7 +215,8 @@ export default {
       const response = twiml(
         `<Dial answerOnBridge="true" timeout="${ringSeconds}"${ringTone}` +
           ` callerId="${escapeXml(callerId)}">` +
-          `<Number>${escapeXml(destination)}</Number>` +
+          `<Number statusCallback="${escapeXml(report.toString())}" statusCallbackMethod="POST"` +
+          ` statusCallbackEvent="ringing answered completed">${escapeXml(destination)}</Number>` +
           `</Dial>`,
       );
       console.log(

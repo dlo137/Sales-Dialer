@@ -1,4 +1,4 @@
-import { getSupabase, isSupabaseConfigured, SupabaseNotConfiguredError } from "@/lib/supabase";
+import { ensureSession, getSupabase, isSupabaseConfigured, SupabaseNotConfiguredError } from "@/lib/supabase";
 
 /**
  * Fetching the Twilio Voice access token.
@@ -77,6 +77,14 @@ export async function getTwilioAccessToken(): Promise<string> {
     );
   }
 
+  // The token is issued to the signed-in user: their id is the identity the
+  // voice webhook uses to pick their caller ID.
+  try {
+    await ensureSession();
+  } catch {
+    throw new TwilioTokenError("sign_in_failed", "Could not reach the calling service. Check your connection.");
+  }
+
   let response: { data: unknown; error: unknown };
   try {
     response = await getSupabase().functions.invoke(FUNCTION_NAME, {
@@ -101,4 +109,9 @@ export async function getTwilioAccessToken(): Promise<string> {
 
   cached = parseResponse(response.data);
   return cached.token;
+}
+
+/** Drop the cached token, after the account behind it is deleted. */
+export function clearTwilioToken(): void {
+  cached = null;
 }

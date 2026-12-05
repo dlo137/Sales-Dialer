@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { ensureCallerIdOrPrompt, promptCallerIdVerification } from "@/lib/callerId/prompt";
 import * as Haptics from "expo-haptics";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -224,12 +225,14 @@ export default function DialerScreen() {
    * left open, because this only runs between calls.
    */
   const stopForCallLimit = useCallback(
-    (reason: "call_limit" | "list_limit" = "call_limit") => {
+    (reason: "call_limit" | "list_limit" | "caller_id" = "call_limit") => {
       setCountdown(null);
       setCallPhase("idle");
       if (mode !== "manual") setSessionStatus(sessionId, "paused");
       refresh();
-      showPaywall(reason);
+      // The caller ID isn't a plan limit: it goes to verification instead.
+      if (reason === "caller_id") promptCallerIdVerification();
+      else showPaywall(reason);
     },
     [mode, sessionId, refresh],
   );
@@ -239,6 +242,10 @@ export default function DialerScreen() {
       if (dialingRef.current || !lead) return;
       if (!checkCallAllowed().allowed) {
         stopForCallLimit();
+        return;
+      }
+      if (!ensureCallerIdOrPrompt()) {
+        stopForCallLimit("caller_id");
         return;
       }
       dialingRef.current = true;
@@ -273,6 +280,10 @@ export default function DialerScreen() {
       if (!result.ok && (result.code === "call_limit" || result.code === "list_locked")) {
         // A locked list is one made past the free plan's first.
         stopForCallLimit(result.code === "list_locked" ? "list_limit" : "call_limit");
+        return;
+      }
+      if (!result.ok && result.code === "caller_id_unverified") {
+        stopForCallLimit("caller_id");
         return;
       }
 

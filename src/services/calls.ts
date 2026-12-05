@@ -2,6 +2,9 @@ import { desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type CallAttempt } from "@/db/schema";
 import { getCallProvider, type CallStatusUpdate } from "@/lib/calling";
+import { callerIdUnverifiedResult, isCallerIdReady, type CallerIdUnverifiedResult } from "@/lib/callerId/state";
+import { getRegisteredPhone } from "@/services/account";
+import { captureCallReport } from "@/services/callerId";
 import { isPhoneSuppressed } from "@/lib/dialing/engine";
 import { parsePhone } from "@/lib/phone";
 import { decorate } from "@/services/leads";
@@ -48,7 +51,20 @@ import { suppressPhone } from "./suppression";
  * exactly as it did on the server.
  */
 
-export type CallError = { ok: false; code: string; message: string } | CallLimitResult | ListLockedResult;
+export type CallError =
+  | { ok: false; code: string; message: string }
+  | CallLimitResult
+  | ListLockedResult
+  | CallerIdUnverifiedResult;
+
+/**
+ * In-app calls show the user's own number, so they wait for it to be
+ * verified (unless the server falls back to the shared number). A call
+ * handed to the phone's own dialer already shows the phone's number.
+ */
+function callerIdBlocks(): boolean {
+  return getCallProvider().name === "twilio" && !isCallerIdReady(getRegisteredPhone());
+}
 export type CallStarted = { ok: true; attempt: CallAttempt; phone: string };
 
 /** The attempt currently out at the dialer, if any. */
@@ -145,7 +161,20 @@ function applyCallStatus(attemptId: number, update: CallStatusUpdate): void {
   } catch {
     // Status is a nicety; the attempt record itself is already correct.
   }
+
+  // Once an in-app call is over, fetch which number it showed and its STIR
+  // attestation, for the diagnostics. Once per attempt.
+  if (update.endedAt !== undefined && !reportRequested.has(attemptId)) {
+    const row = getAttempt(attemptId);
+    if (row?.provider === "twilio" && row.providerCallId) {
+      reportRequested.add(attemptId);
+      void captureCallReport(attemptId, row.providerCallId).catch(() => undefined);
+    }
+  }
 }
+
+/** Attempts whose caller-ID report has been asked for this launch. */
+const reportRequested = new Set<number>();
 
 /**
  * Close attempts left DIALING that nothing can reach any more.
@@ -281,6 +310,10 @@ export async function startCall(params: {
     recordCallStep("startCall returned", { ok: false, code: "call_limit" });
     return callLimitResult();
   }
+  if (callerIdBlocks()) {
+    recordCallStep("startCall returned", { ok: false, code: "caller_id_unverified" });
+    return callerIdUnverifiedResult();
+  }
 
   const { lead, phone } = check;
   const now = Math.floor(Date.now() / 1000);
@@ -411,6 +444,7 @@ export async function redialCall(params: {
   }
   // Same reason: a redial the free plan refuses must leave the open call alone.
   if (!checkCallAllowed().allowed) return callLimitResult();
+  if (callerIdBlocks()) return callerIdUnverifiedResult();
 
   const now = Math.floor(Date.now() / 1000);
   db.update(callAttempts)
@@ -718,6 +752,7 @@ export async function dialNumber(
   // A quick dial is a real call, so it uses a free call like any other;
   // otherwise the keypad would be a way round the limit.
   if (!checkCallAllowed().allowed) return callLimitResult();
+  if (callerIdBlocks()) return callerIdUnverifiedResult();
 
   const provider = getCallProvider();
   const ready = await provider.preflight(parsed.e164);

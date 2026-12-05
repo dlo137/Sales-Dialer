@@ -9,6 +9,7 @@ import { FloatingCall } from "@/components/FloatingCall";
 import { getDb } from "@/db";
 import { refreshEntitlement } from "@/lib/entitlements/freeTier";
 import { configureRevenueCat } from "@/lib/entitlements/revenuecat";
+import { syncCallerIdInBackground } from "@/services/callerId";
 import { initSettings } from "@/services/settings";
 import { colors, spacing } from "@/theme";
 
@@ -38,8 +39,13 @@ export default function RootLayout() {
     // tables exist. Without a key for this build the stub stays in place.
     configureRevenueCat();
     void refreshEntitlement();
+    // The caller ID's state, and the profile number if it hasn't reached the
+    // server yet (first launch offline, or a number changed offline).
+    void syncCallerIdInBackground();
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") void refreshEntitlement();
+      if (state !== "active") return;
+      void refreshEntitlement();
+      void syncCallerIdInBackground();
     });
     return () => sub.remove();
   }, [ready]);
@@ -65,6 +71,11 @@ export default function RootLayout() {
     );
   }
 
+  return <AppNavigator />;
+}
+
+/** The app's screens, once the database is open. */
+function AppNavigator() {
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style="light" />
@@ -86,6 +97,8 @@ export default function RootLayout() {
           options={{ title: "Session", headerShown: false, animation: "slide_from_bottom", gestureEnabled: false }}
         />
         <Stack.Screen name="paywall" options={{ title: "Upgrade", presentation: "modal" }} />
+        <Stack.Screen name="phone-number" options={{ headerShown: false, presentation: "modal" }} />
+        <Stack.Screen name="caller-id" options={{ headerShown: false, gestureEnabled: true }} />
       </Stack>
 
       {/* Outside the navigator on purpose: a call belongs to the app, not to

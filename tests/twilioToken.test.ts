@@ -16,6 +16,9 @@ class FakeNotConfigured extends Error {}
 vi.mock("@/lib/supabase", () => ({
   isSupabaseConfigured: () => supabaseConfigured,
   getSupabase: () => ({ functions: { invoke } }),
+  // Signed in already: the token is issued to this user.
+  ensureSession: async () => "6f1c2b3a-1111-4a2b-9c3d-000000000001",
+  signOut: async () => undefined,
   SupabaseNotConfiguredError: FakeNotConfigured,
 }));
 

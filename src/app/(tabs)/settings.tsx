@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { router } from "expo-router";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
@@ -9,6 +10,11 @@ import { Pill } from "@/components/Pill";
 import { GlowCard, Input } from "@/components/ui";
 import { formatDate } from "@/lib/format";
 import { formatPhoneForDisplay } from "@/lib/phone";
+import { useAccount } from "@/lib/useAccount";
+import { useCallerId } from "@/lib/callerId/useCallerId";
+import type { CallerIdStatus } from "@/lib/callerId/state";
+import { deleteAccount } from "@/services/callerId";
+import { resetWelcome } from "@/services/account";
 import { useQuery } from "@/lib/use-query";
 import { describeCallProvider } from "@/lib/calling";
 import { switchRingback, type RingbackSound } from "@/lib/calling/ringtone";
@@ -49,6 +55,8 @@ export default function SettingsScreen() {
 
   const [newNumber, setNewNumber] = useState("");
   const plan = useFreeTier();
+  const account = useAccount();
+  const callerId = useCallerId();
 
   function set<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
     updateSettings({ [key]: value } as Partial<AppSettings>);
@@ -106,6 +114,51 @@ export default function SettingsScreen() {
             <Pill label="Upgrade" icon="arrow-up-circle" tone="gold" onPress={() => showPaywall("upgrade")} />
           )}
         </View>
+        <View style={s.phoneRow}>
+          <Ionicons name="call-outline" size={18} color={account.phone ? colors.bubbleAccent : colors.textFaint} />
+          <View style={{ flex: 1 }}>
+            <Text style={s.rowLabel}>{account.phone ? formatPhoneForDisplay(account.phone) : "No phone number"}</Text>
+            <Text style={[s.hint, { marginTop: 2 }]}>
+              {account.phone ? "Registered number" : "Register the number you dial from"}
+            </Text>
+          </View>
+          <Pill
+            label={account.phone ? "Change" : "Add"}
+            icon={account.phone ? "create-outline" : "add"}
+            tone="accent"
+            onPress={() => router.push("/phone-number")}
+          />
+        </View>
+        {account.phone ? (
+          <View style={s.phoneRow}>
+            <Ionicons
+              name={callerId.status === "verified" ? "shield-checkmark" : "shield-outline"}
+              size={18}
+              color={callerId.status === "verified" ? colors.success : colors.warning}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={s.rowLabel}>
+                Caller ID{" "}
+                <Text style={{ color: CALLER_ID_LABELS[callerId.status].color }}>
+                  {CALLER_ID_LABELS[callerId.status].text}
+                </Text>
+              </Text>
+              <Text style={[s.hint, { marginTop: 2 }]}>
+                {callerId.status === "verified"
+                  ? `Leads see ${formatPhoneForDisplay(account.phone)}`
+                  : callerId.ready
+                    ? "Calls show the dialer's shared number until you verify"
+                    : "Verify your number before calling"}
+              </Text>
+            </View>
+            <Pill
+              label={callerId.status === "verified" ? "Re-verify" : "Verify"}
+              icon="shield-checkmark-outline"
+              tone={callerId.status === "verified" ? "neutral" : "accent"}
+              onPress={() => router.push("/caller-id")}
+            />
+          </View>
+        ) : null}
         {__DEV__ ? <DevPlanControls /> : null}
       </Section>
 
@@ -326,9 +379,23 @@ export default function SettingsScreen() {
         )}
       </Section>
 
+      <Section title="ACCOUNT">
+        <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
+          <View style={{ flex: 1 }}>
+            <Text style={s.rowLabel}>Delete account</Text>
+            <Text style={[s.hint, { marginTop: 2 }]}>
+              Removes your number and caller ID from our server. Leads on this phone stay.
+            </Text>
+          </View>
+          <Pill label="Delete" icon="trash-outline" tone="danger" onPress={confirmDeleteAccount} />
+        </View>
+      </Section>
+
       <View style={s.footer}>
         <Ionicons name="lock-closed-outline" size={13} color={colors.hudMuted} />
-        <Text style={s.footerText}>All data lives on this phone. Nothing is uploaded.</Text>
+        <Text style={s.footerText}>
+          Leads and calls live on this phone. Only your number and caller ID are kept on our server.
+        </Text>
       </View>
     </ScrollView>
   );
@@ -359,6 +426,15 @@ function DevPlanControls() {
           />
         ))}
         <Pill label="Reset free calls" icon="refresh" onPress={resetFreeCallCounter} />
+        <Pill
+          label="Ask for number again"
+          icon="person-add-outline"
+          onPress={() => {
+            // Home first: the sheet presents once that tab is in front.
+            router.navigate("/");
+            resetWelcome();
+          }}
+        />
       </View>
     </View>
   );
@@ -497,7 +573,43 @@ function Toggle({
   );
 }
 
+const CALLER_ID_LABELS: Record<CallerIdStatus, { text: string; color: string }> = {
+  verified: { text: "✓ Verified", color: colors.success },
+  pending: { text: "· Verifying", color: colors.warning },
+  failed: { text: "· Failed", color: colors.danger },
+  none: { text: "· Not verified", color: colors.warning },
+};
+
+function confirmDeleteAccount() {
+  Alert.alert(
+    "Delete your account?",
+    "Your phone number and caller ID are removed from our server and from Twilio. Your leads and call history stay on this phone. You'll be asked for your number again.",
+    [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => {
+          void deleteAccount().then((result) => {
+            if (!result.ok) Alert.alert("Couldn't delete your account", result.message);
+            else router.navigate("/");
+          });
+        },
+      },
+    ],
+  );
+}
+
 const s = StyleSheet.create({
+  phoneRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    marginTop: spacing.md,
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
   section: { marginTop: spacing.xl },
   sectionLabel: {
     color: colors.sectionLabel,

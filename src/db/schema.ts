@@ -132,6 +132,13 @@ export const callAttempts = sqliteTable(
 
     errorMessage: text("error_message"),
 
+    /** The number the lead saw, as Twilio reported it (in-app calls only). */
+    callerId: text("caller_id"),
+    /** "own" (the user's verified number) or "shared" (the dialer's). */
+    callerIdKind: text("caller_id_kind"),
+    /** SHAKEN/STIR attestation Twilio gave the call: A, B or C. */
+    stirStatus: text("stir_status"),
+
     createdAt: integer("created_at").notNull().default(now),
   },
   (t) => [

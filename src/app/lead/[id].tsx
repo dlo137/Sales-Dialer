@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { ensureCallerIdOrPrompt, promptCallerIdVerification } from "@/lib/callerId/prompt";
 import { Linking, Platform } from "react-native";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
@@ -104,6 +105,7 @@ export default function LeadScreen() {
       showPaywall("call_limit");
       return;
     }
+    if (!ensureCallerIdOrPrompt()) return;
     // The same rule the dialer follows: the main number until its attempts are
     // spent, then the alternate. Calling from here used to always take the
     // main number, so a lead already tried twice got a third attempt on it.
@@ -120,6 +122,7 @@ export default function LeadScreen() {
     if (!result.ok) {
       if (result.code === "call_limit") showPaywall("call_limit");
       else if (result.code === "list_locked") showPaywall("list_limit");
+      else if (result.code === "caller_id_unverified") promptCallerIdVerification();
       else Alert.alert("Cannot call", result.message);
       refresh();
       return;
