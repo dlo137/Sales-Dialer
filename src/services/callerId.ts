@@ -1,4 +1,3 @@
-import { FunctionsHttpError } from "@supabase/supabase-js";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts } from "@/db/schema";
@@ -12,8 +11,16 @@ import {
   type CallerIdStatus,
 } from "@/lib/callerId/state";
 import { getDefaultPhoneRegion } from "@/lib/phone";
-import { ensureSession, getSupabase, isSupabaseConfigured, signOut } from "@/lib/supabase";
-import { forgetAccount, getRegisteredPhone, registerPhone } from "@/services/account";
+import { isSupabaseConfigured, signOut } from "@/lib/supabase";
+import {
+  forgetAccount,
+  getRegisteredPhone,
+  isRegistrationChecked,
+  markRegistrationChecked,
+  registerPhone,
+  shouldRestoreFromServer,
+} from "@/services/account";
+import { callFunction, type FunctionFailure, type FunctionResult } from "@/services/serverFunctions";
 import { clearTwilioToken } from "@/services/twilio";
 
 /**
@@ -25,32 +32,7 @@ import { clearTwilioToken } from "@/services/twilio";
  * state and stop a call before it would be refused.
  */
 
-export type FunctionFailure = { ok: false; code: string; message: string };
-type FunctionResult<T> = { ok: true; data: T } | FunctionFailure;
-
-const OFFLINE: FunctionFailure = {
-  ok: false,
-  code: "network",
-  message: "Couldn't reach the server. Check your connection and try again.",
-};
-
-async function callFunction<T>(name: string, body: Record<string, unknown> = {}): Promise<FunctionResult<T>> {
-  if (!isSupabaseConfigured()) return { ok: false, code: "not_configured", message: "The server isn't configured." };
-  try {
-    await ensureSession();
-    const { data, error } = await getSupabase().functions.invoke<T>(name, { method: "POST", body });
-    if (!error) return data ? { ok: true, data } : { ok: false, code: "empty", message: "The server sent nothing back." };
-    if (error instanceof FunctionsHttpError) {
-      const detail = (await (error.context as Response).json().catch(() => null)) as
-        | { error?: string; message?: string }
-        | null;
-      return { ok: false, code: detail?.error ?? "server_error", message: detail?.message ?? "Something went wrong." };
-    }
-    return OFFLINE;
-  } catch {
-    return OFFLINE;
-  }
-}
+export type { FunctionFailure } from "@/services/serverFunctions";
 
 /* ---------------------------------------------------- profile phone --- */
 
@@ -95,8 +77,67 @@ export async function refreshCallerId(): Promise<FunctionResult<CallerIdInfo>> {
   return result;
 }
 
+/* ----------------------------------------------------- registration --- */
+
+/** Long enough for a slow network; short enough that the sheet isn't held up for long. */
+const REGISTRATION_TIMEOUT_MS = 6000;
+
+let checkingRegistration: Promise<void> | null = null;
+
+/**
+ * Settle whether the user still needs to give their number, by the server's
+ * profile rather than the phone alone:
+ *
+ * - The profile has a number the phone doesn't: restore it here, so the
+ *   sheet asking for it (which can't be dismissed) never shows.
+ * - The phone's number had reached the server but the profile no longer has
+ *   one: forget it here, so the sheet asks again.
+ * - A number typed offline that never reached the server is kept; the next
+ *   sync sends it.
+ *
+ * Without an answer (offline, not configured, timed out) the phone's own
+ * record decides. Overlapping calls share one check.
+ */
+export function checkRegistration(): Promise<void> {
+  checkingRegistration ??= (async () => {
+    try {
+      if (!isSupabaseConfigured()) return;
+      const before = getRegisteredPhone();
+      const result = await Promise.race([
+        callFunction<CallerIdInfo & { profilePhoneE164?: string | null }>("caller-id"),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), REGISTRATION_TIMEOUT_MS)),
+      ]);
+      // An older server that doesn't send the profile number can't tell us.
+      if (!result?.ok || result.data.profilePhoneE164 === undefined) return;
+      const { status, phoneE164, fallback, profilePhoneE164: server } = result.data;
+      setCallerIdState({ status, phone: phoneE164, fallback });
+
+      const local = getRegisteredPhone();
+      // The number was saved or changed while we waited: the answer is stale.
+      if (local !== before) return;
+      if (server) {
+        if (!local && shouldRestoreFromServer()) {
+          registerPhone(server);
+          setSyncedPhone(server);
+        }
+      } else if (local && getSyncedPhone() === local) {
+        setSyncedPhone(null);
+        forgetAccount();
+      }
+    } finally {
+      markRegistrationChecked();
+    }
+  })().finally(() => {
+    checkingRegistration = null;
+  });
+  return checkingRegistration;
+}
+
 /** At launch and on return to the app: push an unsent number, then refresh. */
 export async function syncCallerIdInBackground(): Promise<void> {
+  // First run, or no number yet (it may have reached the server from a
+  // check that timed out): ask the server before the phone decides.
+  if (!isRegistrationChecked() || !getRegisteredPhone()) await checkRegistration();
   if (!isSupabaseConfigured()) return;
   const phone = getRegisteredPhone();
   if (phone && getSyncedPhone() !== phone) {

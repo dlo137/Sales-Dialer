@@ -18,8 +18,10 @@ import { setEntitlementProvider, type EntitlementProvider, type PurchaseResult }
  * names a product. This file only answers "is the user Pro?", shows the
  * dashboard's paywall, restores and opens Customer Center.
  *
- * The user is anonymous: there is no sign-in, so RevenueCat makes an ID for
- * this install, and Restore brings a purchase back after a reinstall.
+ * There is no sign-in the user sees. RevenueCat starts with an id of its own
+ * for this install, then `linkUser` logs it in as the (anonymous) Supabase
+ * user, so the server's plan-sync function can look the plan up by that id.
+ * Restore brings a purchase back after a reinstall.
  */
 
 export const PRO_ENTITLEMENT = "sales_dialer_pro";
@@ -123,6 +125,12 @@ export const revenueCatProvider: EntitlementProvider = {
     } catch (error) {
       return purchaseFailure(error);
     }
+  },
+
+  async linkUser(userId) {
+    // An anonymous customer's purchases carry over to the id it logs in as.
+    const { customerInfo } = await Purchases.logIn(userId);
+    setCachedEntitlement(isProFrom(customerInfo));
   },
 
   async manage() {

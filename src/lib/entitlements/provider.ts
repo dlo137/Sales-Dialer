@@ -25,6 +25,11 @@ export interface EntitlementProvider {
   readonly presentsPaywall?: boolean;
   /** Manage the subscription (cancel, refund, change plan), when the store offers it. */
   manage?(): Promise<void>;
+  /**
+   * Tie the store's customer to the server's user id, so the server can look
+   * the plan up under the same id. Stores without accounts leave it out.
+   */
+  linkUser?(userId: string): Promise<void>;
 }
 
 const UNAVAILABLE: PurchaseResult = {

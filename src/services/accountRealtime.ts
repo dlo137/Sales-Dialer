@@ -1,6 +1,7 @@
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { refreshCallerId } from "@/services/callerId";
+import { syncPlanWithServer } from "@/services/plan";
 
 /**
  * Live updates to the user's account from the server.
@@ -9,8 +10,12 @@ import { refreshCallerId } from "@/services/callerId";
  * or failed while the app may be on any screen. Supabase Realtime tells the
  * app the moment the user's caller-ID row or profile changes, and the app then
  * asks the caller-id function again, which updates the cache every screen
- * reads (Settings included). The event itself is only a nudge, so a missed
- * one costs nothing: launch, foreground and Settings all refresh too.
+ * reads (Settings included). A profile change can also be the plan, which
+ * plan-sync saves after checking RevenueCat: the app then syncs the plan
+ * again, so the plan the phone shows follows the server's.
+ *
+ * The event itself is only a nudge, so a missed one costs nothing: launch,
+ * foreground and Settings all refresh too.
  *
  * It never signs in by itself. It follows the session: subscribing when one
  * starts (or is restored at launch) and moving to the new user after the
@@ -22,6 +27,7 @@ const REFRESH_DELAY_MS = 300;
 let channel: RealtimeChannel | null = null;
 let watchedUserId: string | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let planTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** One refresh for a burst of events: a verification writes a few in a row. */
 function scheduleRefresh(): void {
@@ -30,6 +36,25 @@ function scheduleRefresh(): void {
     refreshTimer = null;
     void refreshCallerId();
   }, REFRESH_DELAY_MS);
+}
+
+/**
+ * The plan, after the profile changed. plan-sync writes only when the plan
+ * differs, so the event its own write sends back costs one check, not a loop.
+ */
+function schedulePlanSync(): void {
+  if (planTimer) clearTimeout(planTimer);
+  planTimer = setTimeout(() => {
+    planTimer = null;
+    void syncPlanWithServer();
+  }, REFRESH_DELAY_MS);
+}
+
+function clearTimers(): void {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  if (planTimer) clearTimeout(planTimer);
+  refreshTimer = null;
+  planTimer = null;
 }
 
 function unsubscribe(): void {
@@ -52,12 +77,18 @@ function subscribe(userId: string): void {
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "profiles", filter: `id=eq.${userId}` },
-      scheduleRefresh,
+      () => {
+        scheduleRefresh();
+        schedulePlanSync();
+      },
     )
     .subscribe((status) => {
       // Joined (or rejoined after a dropped connection): anything that changed
       // while it wasn't listening is picked up now.
-      if (status === "SUBSCRIBED") scheduleRefresh();
+      if (status === "SUBSCRIBED") {
+        scheduleRefresh();
+        schedulePlanSync();
+      }
     });
 }
 
@@ -77,8 +108,7 @@ export function watchAccountChanges(): () => void {
   });
   return () => {
     data.subscription.unsubscribe();
-    if (refreshTimer) clearTimeout(refreshTimer);
-    refreshTimer = null;
+    clearTimers();
     unsubscribe();
   };
 }

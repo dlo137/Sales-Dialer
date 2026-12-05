@@ -1,16 +1,21 @@
 import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 // import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
 import { RingbackPicker } from "@/components/RingbackPicker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Pill } from "@/components/Pill";
+import { PlanChangeModal, type PlanChange } from "@/components/PlanChangeModal";
+import { FadeIn } from "@/components/FadeIn";
 import { GlowCard, Input } from "@/components/ui";
 import { formatDate } from "@/lib/format";
 import { formatPhoneForDisplay } from "@/lib/phone";
 import { useAccount } from "@/lib/useAccount";
+import { usePlanSync } from "@/lib/usePlanSync";
+import { syncPlanWithServer, type PlanSyncStatus } from "@/services/plan";
 import { useCallerId } from "@/lib/callerId/useCallerId";
 import type { CallerIdStatus } from "@/lib/callerId/state";
 import { deleteAccount, syncCallerIdInBackground } from "@/services/callerId";
@@ -20,15 +25,12 @@ import { describeCallProvider } from "@/lib/calling";
 import { switchRingback, type RingbackSound } from "@/lib/calling/ringtone";
 import {
   FREE_LIMITS,
-  getDevPlan,
   refreshEntitlement,
   resetFreeCallCounter,
-  setDevPlan,
   type DevPlan,
 } from "@/lib/entitlements/freeTier";
 import {
   canManageSubscription,
-  manageSubscription,
   showPaywall,
   useFreeTier,
 } from "@/lib/entitlements/useFreeTier";
@@ -56,8 +58,15 @@ export default function SettingsScreen() {
 
   const [newNumber, setNewNumber] = useState("");
   const plan = useFreeTier();
+  const planSync = usePlanSync();
+  const [planChange, setPlanChange] = useState<PlanChange | null>(null);
   const account = useAccount();
   const callerId = useCallerId();
+
+  // The server saved the plan: a success tap to go with the "Saved" line.
+  useEffect(() => {
+    if (planSync === "saved") void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  }, [planSync]);
 
   // Check the server each time Settings comes into view: the plan with the
   // store, the number and caller ID with Supabase. Each answer lands in a
@@ -65,6 +74,7 @@ export default function SettingsScreen() {
   useFocusEffect(
     useCallback(() => {
       void refreshEntitlement();
+      void syncPlanWithServer();
       void syncCallerIdInBackground();
     }, []),
   );
@@ -109,20 +119,31 @@ export default function SettingsScreen() {
     >
       <Section title="PLAN">
         <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.rowLabel}>{plan.pro ? "Pro" : "Free plan"}</Text>
+          {/* Keyed on the plan, so a change plays the fade-in again. */}
+          <FadeIn key={plan.pro ? "pro" : "free"} style={{ flex: 1 }}>
+            <Text style={[s.rowLabel, plan.pro && { color: colors.gold }]}>{plan.pro ? "Pro" : "Free plan"}</Text>
             <Text style={[s.hint, { marginTop: 2 }]}>
               {plan.pro
                 ? "Unlimited calls and lead lists."
                 : `${plan.callsRemaining} of ${plan.maxCalls} free calls left · ${plan.maxLists} lead list`}
             </Text>
-          </View>
+            <PlanSyncLine status={planSync} />
+          </FadeIn>
           {plan.pro ? (
             canManageSubscription() ? (
-              <Pill label="Manage" icon="card-outline" tone="accent" onPress={() => void manageSubscription()} />
+              <Pill
+                label="Downgrade"
+                icon="arrow-down-circle-outline"
+                onPress={() => setPlanChange({ kind: "downgrade" })}
+              />
             ) : null
           ) : (
-            <Pill label="Upgrade" icon="arrow-up-circle" tone="gold" onPress={() => showPaywall("upgrade")} />
+            <Pill
+              label="Upgrade"
+              icon="arrow-up-circle"
+              tone="gold"
+              onPress={() => setPlanChange({ kind: "upgrade" })}
+            />
           )}
         </View>
         <View style={s.phoneRow}>
@@ -170,7 +191,8 @@ export default function SettingsScreen() {
             />
           </View>
         ) : null}
-        {__DEV__ ? <DevPlanControls /> : null}
+        {__DEV__ ? <DevPlanControls onChoose={(to) => setPlanChange({ kind: "dev", to })} /> : null}
+        <PlanChangeModal change={planChange} onClose={() => setPlanChange(null)} />
       </Section>
 
       <Section title="DIALING">
@@ -416,9 +438,8 @@ export default function SettingsScreen() {
  * Development builds only: pretend to be free or Pro, and start the free calls
  * over. `__DEV__` is false in a production build, so none of this ships.
  */
-function DevPlanControls() {
-  useFreeTier();
-  const current = getDevPlan();
+function DevPlanControls({ onChoose }: { onChoose: (plan: DevPlan) => void }) {
+  const { devPlan: current } = useFreeTier();
   const choices: { label: string; value: DevPlan }[] = [
     { label: "Real", value: null },
     { label: "Free", value: "free" },
@@ -433,10 +454,21 @@ function DevPlanControls() {
             key={choice.label}
             label={choice.label}
             tone={current === choice.value ? "accent" : "neutral"}
-            onPress={() => setDevPlan(choice.value)}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              // Already in effect: nothing to ask.
+              if (current !== choice.value) onChoose(choice.value);
+            }}
           />
         ))}
-        <Pill label="Reset free calls" icon="refresh" onPress={resetFreeCallCounter} />
+        <Pill
+          label="Reset free calls"
+          icon="refresh"
+          onPress={() => {
+            void Haptics.selectionAsync();
+            resetFreeCallCounter();
+          }}
+        />
         <Pill
           label="Ask for number again"
           icon="person-add-outline"
@@ -448,6 +480,26 @@ function DevPlanControls() {
         />
       </View>
     </View>
+  );
+}
+
+/** Under the plan: the server profile being updated, then the outcome. */
+function PlanSyncLine({ status }: { status: PlanSyncStatus }) {
+  if (status === "idle") return null;
+  const look = {
+    saving: { color: colors.textMuted, text: "Saving to your account…" },
+    saved: { color: colors.success, text: "Saved to your account" },
+    failed: { color: colors.warning, text: "Couldn't save to your account. It'll try again." },
+  }[status];
+  return (
+    <FadeIn key={status} style={s.syncLine}>
+      {status === "saving" ? (
+        <ActivityIndicator size="small" color={look.color} />
+      ) : (
+        <Ionicons name={status === "saved" ? "checkmark-circle" : "alert-circle"} size={14} color={look.color} />
+      )}
+      <Text style={[s.hint, { color: look.color }]}>{look.text}</Text>
+    </FadeIn>
   );
 }
 
@@ -612,6 +664,7 @@ function confirmDeleteAccount() {
 }
 
 const s = StyleSheet.create({
+  syncLine: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 },
   phoneRow: {
     flexDirection: "row",
     alignItems: "center",

@@ -13,6 +13,10 @@ import { colors, radius, spacing } from "@/theme";
  * at once, on the server in the background) closes it and moves on to
  * verifying the caller ID, which can be skipped.
  *
+ * It waits for the server first: a number already on the user's profile is
+ * restored to the phone and the sheet never shows. Only when the server has
+ * none (or can't be reached) does it ask.
+ *
  * It shows whenever no number is registered and the home screen is in front,
  * so deleting the account or resetting the welcome step from Settings brings
  * it back as soon as the home tab is showing. Waiting for focus matters: iOS
@@ -25,7 +29,7 @@ import { colors, radius, spacing } from "@/theme";
  * though the number is saved.
  */
 export function PhoneRegistrationModal() {
-  const { finishedWelcome } = useAccount();
+  const { finishedWelcome, registrationChecked } = useAccount();
   const focused = useIsFocused();
   const lift = useKeyboardLift();
   // Set on Continue; the sheet's dismissal then opens the caller ID screen.
@@ -39,7 +43,7 @@ export function PhoneRegistrationModal() {
 
   return (
     <Modal
-      visible={!finishedWelcome && focused}
+      visible={registrationChecked && !finishedWelcome && focused}
       animationType="slide"
       transparent
       statusBarTranslucent

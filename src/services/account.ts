@@ -31,6 +31,32 @@ export function accountVersion(): number {
   return version;
 }
 
+/*
+ * Whether the server has been asked about the number yet. The sheet that asks
+ * for it can't be dismissed, so it waits for this: a user whose number is on
+ * their server profile (restored from there) must never see it. Held in
+ * memory, so every launch asks again.
+ */
+let registrationChecked = false;
+/** Set by the dev "ask again" button: don't restore the number from the server. */
+let askAgain = false;
+
+export function isRegistrationChecked(): boolean {
+  return registrationChecked;
+}
+
+/** The server answered, or couldn't be asked: the phone's own record decides now. */
+export function markRegistrationChecked(): void {
+  if (registrationChecked) return;
+  registrationChecked = true;
+  notify();
+}
+
+/** Whether a number found on the server should fill in a missing one here. */
+export function shouldRestoreFromServer(): boolean {
+  return !askAgain;
+}
+
 function read(key: string): string | null {
   return getDb().select().from(settings).where(eq(settings.key, key)).get()?.value ?? null;
 }
@@ -56,6 +82,7 @@ export function hasFinishedWelcome(): boolean {
 
 /** Save the number (E.164, already validated) and finish the welcome step. */
 export function registerPhone(e164: string): void {
+  askAgain = false;
   write(KEYS.phone, e164);
   write(KEYS.onboarded, "1");
   notify();
@@ -70,5 +97,6 @@ export function forgetAccount(): void {
 /** Development only: forget the number so the home screen asks for it again. */
 export function resetWelcome(): void {
   if (typeof __DEV__ === "undefined" || !__DEV__) return;
+  askAgain = true;
   forgetAccount();
 }

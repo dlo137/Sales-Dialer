@@ -444,6 +444,10 @@ verify_jwt = false
 [functions.caller-id-status]
 verify_jwt = false
 
+# Checks the plan with RevenueCat (needs the REVENUECAT_SECRET_API_KEY secret).
+[functions.plan-sync]
+verify_jwt = false
+
 [functions.call-status]
 verify_jwt = false
 

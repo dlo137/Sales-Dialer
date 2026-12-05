@@ -1,10 +1,13 @@
 import { router } from "expo-router";
 import { useSyncExternalStore } from "react";
 import { Alert } from "react-native";
+import { versionedSnapshot } from "@/lib/versionedSnapshot";
+import { syncPlanWithServer } from "@/services/plan";
 import {
   FREE_LIMITS,
   freeCallsUsed,
   freeTierVersion,
+  getDevPlan,
   isProCached,
   setCachedEntitlement,
   subscribeFreeTier,
@@ -44,6 +47,8 @@ export async function runPurchase(kind: "buy" | "restore"): Promise<boolean> {
     return false;
   }
   setCachedEntitlement(result.pro);
+  // Save it on the server profile too; Settings shows "Saving…" then "Saved".
+  void syncPlanWithServer({ announce: true });
   if (!result.pro) {
     if (kind === "restore") {
       Alert.alert("Nothing to restore", "No active Pro subscription was found for this store account.");
@@ -64,19 +69,27 @@ export async function manageSubscription(): Promise<void> {
     await getEntitlementProvider().manage?.();
   } catch {
     Alert.alert("Manage subscription", "Couldn't open subscription settings. Please try again.");
+    return;
   }
+  // A cancellation made there is saved on the server profile as well.
+  void syncPlanWithServer({ announce: true });
 }
+
+const planSnapshot = versionedSnapshot(freeTierVersion, () => {
+  const pro = isProCached();
+  return { pro, callsUsed: pro ? 0 : freeCallsUsed(), devPlan: getDevPlan() };
+});
 
 /**
  * The plan as a screen should show it. Re-renders on a purchase, a restore,
  * a dev toggle, or a call being counted, so limits lift without a restart.
  */
 export function useFreeTier() {
-  useSyncExternalStore(subscribeFreeTier, freeTierVersion);
-  const pro = isProCached();
-  const callsUsed = pro ? 0 : freeCallsUsed();
+  const { pro, callsUsed, devPlan } = useSyncExternalStore(subscribeFreeTier, planSnapshot);
   return {
     pro,
+    /** The dev-menu override, or null; always null outside development builds. */
+    devPlan,
     maxCalls: FREE_LIMITS.maxCallAttempts,
     maxLists: FREE_LIMITS.maxLists,
     callsRemaining: pro ? Number.POSITIVE_INFINITY : Math.max(0, FREE_LIMITS.maxCallAttempts - callsUsed),
