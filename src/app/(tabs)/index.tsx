@@ -31,6 +31,7 @@ import {
 } from "@/services/lists";
 import { startOrResumeSession, moveToNextLead } from "@/services/sessions";
 import { colors, spacing, type } from "@/theme";
+import { posthog } from "@/lib/posthog";
 
 /**
  * The list the bubbles describe. An explicit pick wins while that list still
@@ -143,6 +144,9 @@ export default function ListsScreen() {
     // Pick a lead now, keeping the current one if it is still callable — this
     // is what makes leaving and returning resume rather than restart.
     moveToNextLead(session.id, false);
+    posthog?.capture("dialing_session_started", {
+      dialing_mode: session.dialingMode,
+    });
     router.push(`/dial/${session.id}`);
   }
 
@@ -150,12 +154,16 @@ export default function ListsScreen() {
     const name = newName.trim();
     if (!name) return;
     const list = createList({ name });
+    const locked = isListLocked(list.id);
+    posthog?.capture("list_created", {
+      is_locked: locked,
+    });
     setNewName("");
     setCreating(false);
     Keyboard.dismiss();
     // Past the free plan's one list it is made, but locked: it waits greyed
     // out on this screen, and the paywall explains why.
-    if (isListLocked(list.id)) showPaywall("list_limit");
+    if (locked) showPaywall("list_limit");
     else router.push(`/list/${list.id}`);
   }
 

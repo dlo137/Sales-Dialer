@@ -34,6 +34,7 @@ import { listsWithStats } from "@/services/lists";
 import { getLastFilterColumn, setLastFilterColumn } from "@/services/settings";
 import { getSuppressedSet } from "@/services/suppression";
 import { colors, spacing } from "@/theme";
+import { posthog, posthogLog } from "@/lib/posthog";
 
 /**
  * Import: pick a spreadsheet, then one summary screen.
@@ -303,6 +304,19 @@ export default function ImportScreen() {
         const parts = [`${fmt(result.imported)} imported`];
         if (result.updated) parts.push(`${fmt(result.updated)} updated`);
         if (result.skipped) parts.push(`${fmt(result.skipped)} skipped`);
+
+        const sourceType = source.kind === "image" ? "image" : extensionOf(source.filename) === ".csv" ? "csv" : "xlsx";
+        const destination = targetListId ? "existing_list" : "new_list";
+        const importLogAttributes = {
+          source_type: sourceType,
+          destination,
+          duplicate_strategy: strategy,
+          imported_count: result.imported,
+          updated_count: result.updated,
+          skipped_count: result.skipped,
+        };
+        posthog?.capture("lead_import_completed", importLogAttributes);
+        posthogLog.info("lead import completed", importLogAttributes);
 
         reset();
 

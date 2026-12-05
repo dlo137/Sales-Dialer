@@ -7,6 +7,7 @@ import { Body, Button, Title } from "@/components/ui";
 import { FREE_LIMITS } from "@/lib/entitlements/freeTier";
 import { runPurchase, useFreeTier, type PaywallReason } from "@/lib/entitlements/useFreeTier";
 import { colors, radius, spacing } from "@/theme";
+import { posthog } from "@/lib/posthog";
 
 /**
  * The upgrade screen, opened over whatever hit a limit.
@@ -57,7 +58,13 @@ export default function PaywallScreen() {
     setBusy(kind);
     const pro = await runPurchase(kind);
     setBusy(null);
-    if (pro) router.back();
+    if (pro) {
+      posthog?.capture("purchase_completed", {
+        purchase_method: kind,
+        paywall_reason: reason,
+      });
+      router.back();
+    }
   }
 
   const headline = HEADLINES[reason];
