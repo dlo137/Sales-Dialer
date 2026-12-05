@@ -1,9 +1,10 @@
 /**
  * Where "is this user paying?" is answered.
  *
- * There is no store behind this yet: no StoreKit, no RevenueCat, no sign-in.
- * Everything that asks about the plan goes through this interface, so wiring a
- * real store in later means replacing `stubProvider` and nothing else.
+ * Everything that asks about the plan goes through this interface. RevenueCat
+ * (`revenuecat.ts`) installs itself at launch when the build has a key; until
+ * then, and in tests, `stubProvider` answers. This file stays free of native
+ * imports so the rules can be tested in Node.
  */
 
 export type PurchaseResult =
@@ -17,8 +18,13 @@ export interface EntitlementProvider {
    * (offline, store unreachable). Null never downgrades a cached Pro.
    */
   getStatus(): Promise<boolean | null>;
+  /** Buy Pro. A store with its own paywall shows it here. */
   purchase(): Promise<PurchaseResult>;
   restore(): Promise<PurchaseResult>;
+  /** True when `purchase()` brings its own paywall, so the app's screen is skipped. */
+  readonly presentsPaywall?: boolean;
+  /** Manage the subscription (cancel, refund, change plan), when the store offers it. */
+  manage?(): Promise<void>;
 }
 
 const UNAVAILABLE: PurchaseResult = {

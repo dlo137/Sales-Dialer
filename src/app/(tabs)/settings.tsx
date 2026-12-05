@@ -19,7 +19,12 @@ import {
   setDevPlan,
   type DevPlan,
 } from "@/lib/entitlements/freeTier";
-import { showPaywall, useFreeTier } from "@/lib/entitlements/useFreeTier";
+import {
+  canManageSubscription,
+  manageSubscription,
+  showPaywall,
+  useFreeTier,
+} from "@/lib/entitlements/useFreeTier";
 import {
   getSettings,
   RING_DURATION_MAX,
@@ -93,7 +98,11 @@ export default function SettingsScreen() {
                 : `${plan.callsRemaining} of ${plan.maxCalls} free calls left · ${plan.maxLists} lead list`}
             </Text>
           </View>
-          {plan.pro ? null : (
+          {plan.pro ? (
+            canManageSubscription() ? (
+              <Pill label="Manage" icon="card-outline" tone="accent" onPress={() => void manageSubscription()} />
+            ) : null
+          ) : (
             <Pill label="Upgrade" icon="arrow-up-circle" tone="gold" onPress={() => showPaywall("upgrade")} />
           )}
         </View>

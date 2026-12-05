@@ -1,19 +1,19 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { Alert, ScrollView, StyleSheet, View } from "react-native";
+import { ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Body, Button, Title } from "@/components/ui";
-import { FREE_LIMITS, setCachedEntitlement } from "@/lib/entitlements/freeTier";
-import { getEntitlementProvider, type PurchaseResult } from "@/lib/entitlements/provider";
-import { useFreeTier, type PaywallReason } from "@/lib/entitlements/useFreeTier";
+import { FREE_LIMITS } from "@/lib/entitlements/freeTier";
+import { runPurchase, useFreeTier, type PaywallReason } from "@/lib/entitlements/useFreeTier";
 import { colors, radius, spacing } from "@/theme";
 
 /**
  * The upgrade screen, opened over whatever hit a limit.
  *
- * Buying and restoring go through the entitlement provider. No store is
- * connected yet, so for now both explain that and change nothing.
+ * Only shown when the store has no paywall of its own: with RevenueCat
+ * configured, `showPaywall` opens RevenueCat's paywall instead. Without a key
+ * (web, a build missing its key) Upgrade explains that nothing is for sale.
  */
 
 const HEADLINES: Record<PaywallReason, { title: string; body: string }> = {
@@ -55,27 +55,9 @@ export default function PaywallScreen() {
   async function run(kind: "buy" | "restore") {
     if (busy) return;
     setBusy(kind);
-    let result: PurchaseResult;
-    try {
-      const provider = getEntitlementProvider();
-      result = kind === "buy" ? await provider.purchase() : await provider.restore();
-    } catch {
-      result = { ok: false, code: "failed", message: "Something went wrong. Please try again." };
-    } finally {
-      setBusy(null);
-    }
-
-    if (!result.ok) {
-      if (result.code !== "cancelled") Alert.alert(kind === "buy" ? "Upgrade" : "Restore", result.message);
-      return;
-    }
-    // Lifts every limit at once: the screens listening re-render.
-    setCachedEntitlement(result.pro);
-    if (result.pro) {
-      router.back();
-    } else {
-      Alert.alert("Nothing to restore", "No previous purchase was found for this account.");
-    }
+    const pro = await runPurchase(kind);
+    setBusy(null);
+    if (pro) router.back();
   }
 
   const headline = HEADLINES[reason];

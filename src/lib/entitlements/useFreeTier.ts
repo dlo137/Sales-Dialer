@@ -1,18 +1,70 @@
 import { router } from "expo-router";
 import { useSyncExternalStore } from "react";
+import { Alert } from "react-native";
 import {
   FREE_LIMITS,
   freeCallsUsed,
   freeTierVersion,
   isProCached,
+  setCachedEntitlement,
   subscribeFreeTier,
 } from "./freeTier";
+import { getEntitlementProvider, type PurchaseResult } from "./provider";
 
 export type PaywallReason = "call_limit" | "list_limit" | "pro_setting" | "upgrade";
 
-/** Open the paywall over whatever screen is showing. */
+/**
+ * Open the paywall over whatever screen is showing: the store's own paywall
+ * when it has one (RevenueCat), otherwise the app's placeholder screen.
+ */
 export function showPaywall(reason: PaywallReason): void {
+  if (getEntitlementProvider().presentsPaywall) {
+    void runPurchase("buy");
+    return;
+  }
   router.push({ pathname: "/paywall", params: { reason } });
+}
+
+/**
+ * Buy or restore through the store, and tell the user how it went. A purchase
+ * lifts every limit at once: the screens listening re-render. Resolves true
+ * when the user is Pro afterwards.
+ */
+export async function runPurchase(kind: "buy" | "restore"): Promise<boolean> {
+  let result: PurchaseResult;
+  try {
+    const provider = getEntitlementProvider();
+    result = kind === "buy" ? await provider.purchase() : await provider.restore();
+  } catch {
+    result = { ok: false, code: "failed", message: "Something went wrong. Please try again." };
+  }
+
+  if (!result.ok) {
+    if (result.code !== "cancelled") Alert.alert(kind === "buy" ? "Upgrade" : "Restore", result.message);
+    return false;
+  }
+  setCachedEntitlement(result.pro);
+  if (!result.pro) {
+    if (kind === "restore") {
+      Alert.alert("Nothing to restore", "No active Pro subscription was found for this store account.");
+    } else {
+      Alert.alert("Almost there", "Your purchase went through but Pro isn't active yet. Try Restore in a moment.");
+    }
+  }
+  return result.pro;
+}
+
+/** Cancel, refund or change plan, where the store offers a screen for it. */
+export function canManageSubscription(): boolean {
+  return getEntitlementProvider().manage !== undefined;
+}
+
+export async function manageSubscription(): Promise<void> {
+  try {
+    await getEntitlementProvider().manage?.();
+  } catch {
+    Alert.alert("Manage subscription", "Couldn't open subscription settings. Please try again.");
+  }
 }
 
 /**

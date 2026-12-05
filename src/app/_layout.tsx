@@ -8,6 +8,7 @@ import migrations from "../../drizzle/migrations";
 import { FloatingCall } from "@/components/FloatingCall";
 import { getDb } from "@/db";
 import { refreshEntitlement } from "@/lib/entitlements/freeTier";
+import { configureRevenueCat } from "@/lib/entitlements/revenuecat";
 import { initSettings } from "@/services/settings";
 import { colors, spacing } from "@/theme";
 
@@ -33,6 +34,9 @@ export default function RootLayout() {
   // Never blocks: until it answers, the last known plan stands.
   useEffect(() => {
     if (!ready) return;
+    // RevenueCat writes its answers to the database, so it starts once the
+    // tables exist. Without a key for this build the stub stays in place.
+    configureRevenueCat();
     void refreshEntitlement();
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") void refreshEntitlement();
