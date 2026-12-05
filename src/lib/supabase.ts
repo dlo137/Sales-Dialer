@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { identifyUser } from "@/lib/analytics";
 
 /**
  * The Supabase client, used to call Edge Functions as the signed-in user.
@@ -72,11 +73,15 @@ let signingIn: Promise<string> | null = null;
 export async function ensureSession(): Promise<string> {
   const supabase = getSupabase();
   const { data } = await supabase.auth.getSession();
-  if (data.session?.user.id) return data.session.user.id;
+  if (data.session?.user.id) {
+    identifyUser(data.session.user.id);
+    return data.session.user.id;
+  }
 
   signingIn ??= (async () => {
     const { data: signedIn, error } = await supabase.auth.signInAnonymously();
     if (error || !signedIn.user) throw new Error(error?.message ?? "Could not sign in.");
+    identifyUser(signedIn.user.id);
     return signedIn.user.id;
   })().finally(() => {
     signingIn = null;

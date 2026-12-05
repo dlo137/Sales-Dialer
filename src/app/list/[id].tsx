@@ -19,6 +19,7 @@ import {
   TemperatureDot,
 } from "@/components/ui";
 import { CityFilterModal } from "@/components/CityFilterModal";
+import { track, trackError } from "@/lib/analytics";
 import { formatRelative, pluralize } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
 import type { PriorityTier } from "@/lib/dialing/priority";
@@ -159,12 +160,15 @@ export default function ListScreen() {
       file.create();
       await file.write(csv);
 
+      track("list_exported", { kind });
+
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(file.uri, { mimeType: "text/csv", UTI: "public.comma-separated-values-text" });
       } else {
         Alert.alert("Exported", `Saved to ${file.uri}`);
       }
     } catch (error) {
+      trackError(error, { where: "list_export", kind });
       Alert.alert("Export failed", error instanceof Error ? error.message : "Could not write the file.");
     }
   }

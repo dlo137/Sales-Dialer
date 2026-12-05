@@ -1,6 +1,7 @@
 import { desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts, leadNotes, leads, type CallAttempt } from "@/db/schema";
+import { track, trackError } from "@/lib/analytics";
 import { getCallProvider, type CallStatusUpdate } from "@/lib/calling";
 import { callerIdUnverifiedResult, isCallerIdReady, type CallerIdUnverifiedResult } from "@/lib/callerId/state";
 import { getRegisteredPhone } from "@/services/account";
@@ -305,13 +306,18 @@ export async function startCall(params: {
   }
 
   // The free plan's limits, checked before anything is written or dialed.
-  if (isListLocked(check.lead.listId)) return listLockedResult();
+  if (isListLocked(check.lead.listId)) {
+    track("call_blocked", { reason: "list_locked" });
+    return listLockedResult();
+  }
   if (!checkCallAllowed().allowed) {
     recordCallStep("startCall returned", { ok: false, code: "call_limit" });
+    track("call_blocked", { reason: "call_limit" });
     return callLimitResult();
   }
   if (callerIdBlocks()) {
     recordCallStep("startCall returned", { ok: false, code: "caller_id_unverified" });
+    track("call_blocked", { reason: "caller_id_unverified" });
     return callerIdUnverifiedResult();
   }
 
@@ -335,6 +341,7 @@ export async function startCall(params: {
       where: "preflight",
       message: error instanceof Error ? error.message : String(error),
     });
+    trackError(error, { where: "call_preflight", provider: provider.name });
     return { ok: false, code: "preflight_threw", message: "The call could not be prepared." };
   }
   recordCallStep("preflight returned", ready.ok ? { ok: true } : { ok: false, code: ready.code });
@@ -372,6 +379,7 @@ export async function startCall(params: {
       where: "placeCall",
       message: error instanceof Error ? error.message : String(error),
     });
+    trackError(error, { where: "call_place", provider: provider.name });
     db.delete(callAttempts).where(eq(callAttempts.id, attempt.id)).run();
     recordCallStep("startCall returned", { ok: false, code: "place_threw" });
     return { ok: false, code: "place_threw", message: "The call could not be started." };
@@ -406,6 +414,13 @@ export async function startCall(params: {
   applyCallStatus(attempt.id, {
     providerCallId: placed.providerCallId,
     providerStatus: placed.providerStatus,
+  });
+
+  track("call_started", {
+    provider: provider.name,
+    line,
+    attempt_number: attemptNumber,
+    in_session: sessionId !== undefined,
   });
 
   return { ok: true, attempt: getAttempt(attempt.id) ?? attempt, phone };
@@ -641,6 +656,15 @@ export function recordDisposition(
       })
       .run();
   }
+
+  track("call_outcome_recorded", {
+    outcome: input.outcome,
+    duration_seconds: duration,
+    attempt_number: attempt.attemptNumber,
+    provider: attempt.provider,
+    next_action: next.kind,
+    follow_up_scheduled: input.followUpAt != null,
+  });
 
   return { attempt: updatedAttempt, next };
 }

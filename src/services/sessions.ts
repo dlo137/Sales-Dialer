@@ -9,6 +9,7 @@ import {
   nextRetryAvailableAt,
   rankedQueue,
 } from "@/lib/dialing/engine";
+import { track } from "@/lib/analytics";
 import { pickupModel } from "@/lib/dialing/history";
 import { decorate, type LeadRow } from "./leads";
 import { activeAttemptForLead } from "./calls";
@@ -113,6 +114,7 @@ export function startOrResumeSession(
       updatedAt: now,
     };
     if (cityFilter !== undefined) updates.cityFilter = cityFilter;
+    track("dialing_session_started", { resumed: true, dialing_mode: mode, city_filter_count: cities?.length ?? 0 });
     return (
       db
         .update(dialingSessions)
@@ -123,6 +125,7 @@ export function startOrResumeSession(
     );
   }
 
+  track("dialing_session_started", { resumed: false, dialing_mode: mode, city_filter_count: cities?.length ?? 0 });
   return db
     .insert(dialingSessions)
     .values({
@@ -144,6 +147,14 @@ export function setSessionStatus(id: number, status: "active" | "paused" | "ende
   if (status === "ended") {
     updates.endedAt = now;
     updates.currentLeadId = null;
+    const stats = sessionStats(id);
+    track("dialing_session_ended", {
+      calls_made: stats.callsMade,
+      reached: stats.reached,
+      interested: stats.interested,
+      sales: stats.sales,
+      remaining: stats.remaining,
+    });
   }
   return (
     getDb().update(dialingSessions).set(updates).where(eq(dialingSessions.id, id)).returning().get() ??

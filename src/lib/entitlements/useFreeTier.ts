@@ -1,6 +1,7 @@
 import { router } from "expo-router";
 import { useSyncExternalStore } from "react";
 import { Alert } from "react-native";
+import { track, trackError } from "@/lib/analytics";
 import { versionedSnapshot } from "@/lib/versionedSnapshot";
 import { syncPlanWithServer } from "@/services/plan";
 import {
@@ -21,6 +22,7 @@ export type PaywallReason = "call_limit" | "list_limit" | "pro_setting" | "upgra
  * when it has one (RevenueCat), otherwise the app's placeholder screen.
  */
 export function showPaywall(reason: PaywallReason): void {
+  track("paywall_shown", { reason, store_paywall: getEntitlementProvider().presentsPaywall === true });
   if (getEntitlementProvider().presentsPaywall) {
     void runPurchase("buy");
     return;
@@ -38,15 +40,18 @@ export async function runPurchase(kind: "buy" | "restore"): Promise<boolean> {
   try {
     const provider = getEntitlementProvider();
     result = kind === "buy" ? await provider.purchase() : await provider.restore();
-  } catch {
+  } catch (error) {
+    trackError(error, { where: "purchase", kind });
     result = { ok: false, code: "failed", message: "Something went wrong. Please try again." };
   }
 
   if (!result.ok) {
+    track("purchase_failed", { kind, code: result.code });
     if (result.code !== "cancelled") Alert.alert(kind === "buy" ? "Upgrade" : "Restore", result.message);
     return false;
   }
   setCachedEntitlement(result.pro);
+  track(kind === "buy" ? "purchase_completed" : "purchase_restored", { pro: result.pro });
   // Save it on the server profile too; Settings shows "Saving…" then "Saved".
   void syncPlanWithServer({ announce: true });
   if (!result.pro) {

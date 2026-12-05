@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { callAttempts } from "@/db/schema";
+import { resetAnalytics, track } from "@/lib/analytics";
 import { recordCallStep } from "@/lib/calling/diagnostics";
 import {
   clearCallerIdState,
@@ -44,6 +45,7 @@ export async function savePhone(e164: string): Promise<FunctionResult<{ phoneE16
   const previous = getRegisteredPhone();
   registerPhone(e164);
   if (previous !== e164) setCallerIdState({ status: "none", phone: null });
+  track("phone_registered", { changed_number: previous !== null && previous !== e164 });
   return syncProfilePhone();
 }
 
@@ -172,6 +174,7 @@ export async function startCallerIdVerification(): Promise<VerificationStarted |
     return result;
   }
   setCallerIdState({ status: result.data.status, phone: result.data.phoneE164 });
+  track("caller_id_verification_started", { status: result.data.status });
   return { ok: true, ...result.data };
 }
 
@@ -231,6 +234,8 @@ export async function captureCallReport(attemptId: number, callSid: string): Pro
 export async function deleteAccount(): Promise<{ ok: true } | FunctionFailure> {
   const result = await callFunction<{ deleted: boolean }>("account-delete");
   if (!result.ok) return result;
+  track("account_deleted");
+  resetAnalytics();
   await signOut();
   clearTwilioToken();
   clearCallerIdState();

@@ -1,4 +1,4 @@
-import { Stack } from "expo-router";
+import { Stack, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useMigrations } from "drizzle-orm/expo-sqlite/migrator";
 import { useEffect, useState } from "react";
@@ -9,6 +9,7 @@ import { FloatingCall } from "@/components/FloatingCall";
 import { getDb } from "@/db";
 import { refreshEntitlement } from "@/lib/entitlements/freeTier";
 import { configureRevenueCat } from "@/lib/entitlements/revenuecat";
+import { captureScreen, PostHogRoot } from "@/lib/posthog";
 import { watchAccountChanges } from "@/services/accountRealtime";
 import { syncCallerIdInBackground } from "@/services/callerId";
 import { initSettings } from "@/services/settings";
@@ -78,11 +79,22 @@ export default function RootLayout() {
     );
   }
 
-  return <AppNavigator />;
+  return (
+    <PostHogRoot>
+      <AppNavigator />
+    </PostHogRoot>
+  );
 }
 
 /** The app's screens, once the database is open. */
 function AppNavigator() {
+  // Route templates retain [id] placeholders instead of recording route values.
+  const screen = `/${useSegments().join("/")}`;
+
+  useEffect(() => {
+    captureScreen(screen);
+  }, [screen]);
+
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style="light" />

@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { leads } from "@/db/schema";
+import { track } from "@/lib/analytics";
 import { analyzeRows, summarize, type AnalyzedRow, type ImportSummary } from "@/lib/imports/analyze";
 import { DEFAULT_TEMPERATURE } from "@/lib/dialing/outcomes";
 import { parsePhone } from "@/lib/phone";
@@ -191,6 +192,16 @@ export function commitImport(input: CommitInput): CommitResult | ListLimitResult
       tx.insert(leads).values(chunk).run();
       imported += chunk.length;
     }
+  });
+
+  track("list_imported", {
+    new_list: !input.listId,
+    source_type: input.sourceType,
+    duplicate_strategy: input.duplicateStrategy,
+    rows: input.rows.length,
+    imported,
+    updated,
+    skipped,
   });
 
   return {
