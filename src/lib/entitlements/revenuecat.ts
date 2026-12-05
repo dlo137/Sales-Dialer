@@ -7,6 +7,7 @@ import Purchases, {
 } from "react-native-purchases";
 import RevenueCatUI, { PAYWALL_RESULT } from "react-native-purchases-ui";
 import { refreshEntitlement, setCachedEntitlement } from "./freeTier";
+import { trackPaywall } from "./paywallAnalytics";
 import { setEntitlementProvider, type EntitlementProvider, type PurchaseResult } from "./provider";
 
 /**
@@ -102,8 +103,10 @@ export const revenueCatProvider: EntitlementProvider = {
   async purchase() {
     if (presenting) return { ok: false, code: "cancelled", message: "" };
     presenting = true;
+    const tracking = trackPaywall();
     try {
-      const result = await RevenueCatUI.presentPaywall({ displayCloseButton: true });
+      const result = await RevenueCatUI.presentPaywall({ displayCloseButton: true, callbacks: tracking.callbacks });
+      tracking.finish(result);
       switch (result) {
         case PAYWALL_RESULT.PURCHASED:
         case PAYWALL_RESULT.RESTORED:
@@ -113,6 +116,7 @@ export const revenueCatProvider: EntitlementProvider = {
           return { ok: false, code: "cancelled", message: "" };
       }
     } catch (error) {
+      tracking.finish("error");
       return purchaseFailure(error);
     } finally {
       presenting = false;
