@@ -27,6 +27,7 @@ import {
 } from "@/services/leads";
 import { getSettings } from "@/services/settings";
 import { colors, radius, spacing, temperatureColor, type } from "@/theme";
+import { posthog } from "@/lib/posthog";
 
 /** A field in the edit form: small caps label over a dark input. */
 function Field({ label, style, ...props }: TextInputProps & { label: string }) {
@@ -127,6 +128,9 @@ export default function LeadScreen() {
       refresh();
       return;
     }
+    posthog?.capture("lead_call_started", {
+      line,
+    });
     refresh();
     Alert.alert(
       "Call started",
@@ -162,6 +166,9 @@ export default function LeadScreen() {
       state: form.state.trim() || null,
       postalCode: form.postalCode.trim() || null,
     });
+    posthog?.capture("lead_updated", {
+      updated_fields: ["name", "company", "email", "phone", "address", "city", "state", "postal_code"],
+    });
     setEditing(false);
     refresh();
   }
@@ -177,11 +184,21 @@ export default function LeadScreen() {
           style: "destructive",
           onPress: () => {
             updateLead(leadId, { isDnc: true });
+            posthog?.capture("lead_marked_do_not_call");
             refresh();
           },
         },
       ],
     );
+  }
+
+  function scheduleFollowUp(whenSeconds: number, scheduleMethod: "one_hour" | "tomorrow" | "next_week" | "custom") {
+    setFollowUp(leadId, whenSeconds);
+    posthog?.capture("follow_up_scheduled", {
+      schedule_method: scheduleMethod,
+      delay_seconds: Math.max(0, whenSeconds - Math.floor(Date.now() / 1000)),
+    });
+    refresh();
   }
 
   function remove() {
@@ -395,8 +412,7 @@ export default function LeadScreen() {
               label="In 1 hour"
               tone="accent"
               onPress={() => {
-                setFollowUp(leadId, Math.floor(Date.now() / 1000) + 3600);
-                refresh();
+                scheduleFollowUp(Math.floor(Date.now() / 1000) + 3600, "one_hour");
               }}
             />
             <Pill
@@ -406,8 +422,7 @@ export default function LeadScreen() {
                 const d = new Date();
                 d.setDate(d.getDate() + 1);
                 d.setHours(10, 0, 0, 0);
-                setFollowUp(leadId, Math.floor(d.getTime() / 1000));
-                refresh();
+                scheduleFollowUp(Math.floor(d.getTime() / 1000), "tomorrow");
               }}
             />
             <Pill
@@ -417,8 +432,7 @@ export default function LeadScreen() {
                 const d = new Date();
                 d.setDate(d.getDate() + 7);
                 d.setHours(10, 0, 0, 0);
-                setFollowUp(leadId, Math.floor(d.getTime() / 1000));
-                refresh();
+                scheduleFollowUp(Math.floor(d.getTime() / 1000), "next_week");
               }}
             />
             <Pill
@@ -522,8 +536,7 @@ export default function LeadScreen() {
         onCancel={() => setFollowUpOpen(false)}
         onConfirm={(whenSeconds) => {
           setFollowUpOpen(false);
-          setFollowUp(leadId, whenSeconds);
-          refresh();
+          scheduleFollowUp(whenSeconds, "custom");
         }}
       />
     </ScrollView>

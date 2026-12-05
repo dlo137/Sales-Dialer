@@ -64,6 +64,7 @@ import {
 } from "@/services/sessions";
 import { delayForMode, getSettings } from "@/services/settings";
 import { colors, radius, spacing, temperatureColor, type } from "@/theme";
+import { posthog, posthogLog } from "@/lib/posthog";
 
 /**
  * The dialer.
@@ -309,11 +310,23 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
 
       haptic(Haptics.ImpactFeedbackStyle.Heavy);
       const started = result as CallStarted;
+      posthog?.capture("call_started", {
+        dialing_mode: mode,
+        line,
+        is_redial: liveAttempt !== null,
+        call_provider: callProvider.inApp ? "in_app" : "system_dialer",
+      });
+      posthogLog.info("dialer call started", {
+        dialing_mode: mode,
+        line,
+        is_redial: liveAttempt !== null,
+        call_provider: callProvider.inApp ? "in_app" : "system_dialer",
+      });
       setLiveAttempt({ id: started.attempt.id, startedAt: started.attempt.startedAt ?? Math.floor(Date.now() / 1000) });
       setElapsed(0);
       refresh();
     },
-    [lead, sessionId, refresh, haptic, liveAttempt, stopForCallLimit],
+    [lead, sessionId, refresh, haptic, liveAttempt, stopForCallLimit, mode, callProvider],
   );
 
   /* ------------------------------------------------------- disposition --- */
@@ -371,6 +384,15 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
         followUpAt: extra?.followUpAt,
         followUpNote: extra?.followUpNote,
       });
+      if (result) {
+        const dispositionLogAttributes = {
+          outcome,
+          duration_seconds: elapsed,
+          follow_up_scheduled: Boolean(extra?.followUpAt),
+        };
+        posthog?.capture("call_disposition_recorded", dispositionLogAttributes);
+        posthogLog.info("dialer call disposition recorded", dispositionLogAttributes);
+      }
       haptic(Haptics.ImpactFeedbackStyle.Light);
 
       /**
@@ -573,6 +595,12 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
             // Kept and counted, not deleted: the call really went out.
             if (liveAttempt) endAttemptUnrecorded(liveAttempt.id);
             setSessionStatus(sessionId, "ended");
+            posthog?.capture("dialing_session_ended", {
+              dialing_mode: mode,
+              calls_made: snapshot?.stats.callsMade ?? 0,
+              remaining_leads: snapshot?.stats.remaining ?? 0,
+              had_active_call: liveAttempt !== null,
+            });
             router.back();
           },
         },

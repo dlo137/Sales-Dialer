@@ -1,9 +1,10 @@
-import { Stack } from "expo-router";
+import { Stack, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useMigrations } from "drizzle-orm/expo-sqlite/migrator";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { PostHogProvider } from "posthog-react-native";
 import migrations from "../../drizzle/migrations";
 import { FloatingCall } from "@/components/FloatingCall";
 import { getDb } from "@/db";
@@ -13,6 +14,7 @@ import { watchAccountChanges } from "@/services/accountRealtime";
 import { syncCallerIdInBackground } from "@/services/callerId";
 import { initSettings } from "@/services/settings";
 import { colors, spacing } from "@/theme";
+import { posthog } from "@/lib/posthog";
 
 /**
  * Nothing renders until the on-device database exists.
@@ -83,9 +85,20 @@ export default function RootLayout() {
 
 /** The app's screens, once the database is open. */
 function AppNavigator() {
-  return (
-    <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.background }}>
-      <StatusBar style="light" />
+  const pathname = usePathname();
+  const previousPathname = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (previousPathname.current !== pathname) {
+      posthog?.screen(pathname, {
+        previous_screen: previousPathname.current ?? null,
+      });
+      previousPathname.current = pathname;
+    }
+  }, [pathname]);
+
+  const appTree = (
+    <>
       <Stack
         screenOptions={{
           headerStyle: { backgroundColor: colors.surface },
@@ -111,6 +124,13 @@ function AppNavigator() {
       {/* Outside the navigator on purpose: a call belongs to the app, not to
         * whichever screen happens to be on top, so it survives navigation. */}
       <FloatingCall />
+    </>
+  );
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.background }}>
+      <StatusBar style="light" />
+      {posthog ? <PostHogProvider client={posthog}>{appTree}</PostHogProvider> : appTree}
     </GestureHandlerRootView>
   );
 }
