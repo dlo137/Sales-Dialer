@@ -60,6 +60,34 @@ export default function SettingsScreen() {
   const plan = useFreeTier();
   const planSync = usePlanSync();
   const [planChange, setPlanChange] = useState<PlanChange | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  function confirmDeleteAccount() {
+    Alert.alert(
+      "Delete your account?",
+      "Your phone number and caller ID are removed from our server and from Twilio. Your leads and call history stay on this phone. You'll be asked for your number again.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: () => {
+            setDeleting(true);
+            void deleteAccount().then((result) => {
+              setDeleting(false);
+              if (!result.ok) {
+                Alert.alert("Couldn't delete your account", result.message);
+                return;
+              }
+              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              // Home asks for a number, as on first launch.
+              router.navigate("/");
+            });
+          },
+        },
+      ],
+    );
+  }
   const account = useAccount();
   const callerId = useCallerId();
 
@@ -420,7 +448,13 @@ export default function SettingsScreen() {
               Removes your number and caller ID from our server. Leads on this phone stay.
             </Text>
           </View>
-          <Pill label="Delete" icon="trash-outline" tone="danger" onPress={confirmDeleteAccount} />
+          <Pill
+            label={deleting ? "Deleting…" : "Delete"}
+            icon="trash-outline"
+            tone="danger"
+            onPress={confirmDeleteAccount}
+            disabled={deleting}
+          />
         </View>
       </Section>
 
@@ -642,26 +676,6 @@ const CALLER_ID_LABELS: Record<CallerIdStatus, { text: string; color: string }> 
   failed: { text: "· Failed", color: colors.danger },
   none: { text: "· Not verified", color: colors.warning },
 };
-
-function confirmDeleteAccount() {
-  Alert.alert(
-    "Delete your account?",
-    "Your phone number and caller ID are removed from our server and from Twilio. Your leads and call history stay on this phone. You'll be asked for your number again.",
-    [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete",
-        style: "destructive",
-        onPress: () => {
-          void deleteAccount().then((result) => {
-            if (!result.ok) Alert.alert("Couldn't delete your account", result.message);
-            else router.navigate("/");
-          });
-        },
-      },
-    ],
-  );
-}
 
 const s = StyleSheet.create({
   syncLine: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 },
