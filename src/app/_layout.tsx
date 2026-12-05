@@ -9,6 +9,7 @@ import { FloatingCall } from "@/components/FloatingCall";
 import { getDb } from "@/db";
 import { refreshEntitlement } from "@/lib/entitlements/freeTier";
 import { configureRevenueCat } from "@/lib/entitlements/revenuecat";
+import { watchAccountChanges } from "@/services/accountRealtime";
 import { syncCallerIdInBackground } from "@/services/callerId";
 import { initSettings } from "@/services/settings";
 import { colors, spacing } from "@/theme";
@@ -42,12 +43,18 @@ export default function RootLayout() {
     // The caller ID's state, and the profile number if it hasn't reached the
     // server yet (first launch offline, or a number changed offline).
     void syncCallerIdInBackground();
+    // While the app is open, the server's word on the caller ID (Twilio's
+    // verification webhook) arrives live rather than at the next launch.
+    const stopWatching = watchAccountChanges();
     const sub = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
       void refreshEntitlement();
       void syncCallerIdInBackground();
     });
-    return () => sub.remove();
+    return () => {
+      sub.remove();
+      stopWatching();
+    };
   }, [ready]);
 
   if (error) {

@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
-import { router } from "expo-router";
-import { useState } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 // import { CallDiagnosticsPanel } from "@/components/CallDiagnosticsPanel";
@@ -13,7 +13,7 @@ import { formatPhoneForDisplay } from "@/lib/phone";
 import { useAccount } from "@/lib/useAccount";
 import { useCallerId } from "@/lib/callerId/useCallerId";
 import type { CallerIdStatus } from "@/lib/callerId/state";
-import { deleteAccount } from "@/services/callerId";
+import { deleteAccount, syncCallerIdInBackground } from "@/services/callerId";
 import { resetWelcome } from "@/services/account";
 import { useQuery } from "@/lib/use-query";
 import { describeCallProvider } from "@/lib/calling";
@@ -21,6 +21,7 @@ import { switchRingback, type RingbackSound } from "@/lib/calling/ringtone";
 import {
   FREE_LIMITS,
   getDevPlan,
+  refreshEntitlement,
   resetFreeCallCounter,
   setDevPlan,
   type DevPlan,
@@ -57,6 +58,16 @@ export default function SettingsScreen() {
   const plan = useFreeTier();
   const account = useAccount();
   const callerId = useCallerId();
+
+  // Check the server each time Settings comes into view: the plan with the
+  // store, the number and caller ID with Supabase. Each answer lands in a
+  // cache this screen listens to, so the rows update as soon as it's back.
+  useFocusEffect(
+    useCallback(() => {
+      void refreshEntitlement();
+      void syncCallerIdInBackground();
+    }, []),
+  );
 
   function set<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
     updateSettings({ [key]: value } as Partial<AppSettings>);
