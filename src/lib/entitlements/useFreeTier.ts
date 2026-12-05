@@ -9,6 +9,7 @@ import {
   setCachedEntitlement,
   subscribeFreeTier,
 } from "./freeTier";
+import { posthog } from "@/config/posthog";
 import { getEntitlementProvider, type PurchaseResult } from "./provider";
 
 export type PaywallReason = "call_limit" | "list_limit" | "pro_setting" | "upgrade";
@@ -44,6 +45,9 @@ export async function runPurchase(kind: "buy" | "restore"): Promise<boolean> {
     return false;
   }
   setCachedEntitlement(result.pro);
+  if (result.pro) {
+    posthog?.capture("subscription_activated", { purchase_type: kind });
+  }
   if (!result.pro) {
     if (kind === "restore") {
       Alert.alert("Nothing to restore", "No active Pro subscription was found for this store account.");

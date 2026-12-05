@@ -1,7 +1,8 @@
-import { Stack } from "expo-router";
+import { Stack, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useMigrations } from "drizzle-orm/expo-sqlite/migrator";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { PostHogProvider } from "posthog-react-native";
 import { ActivityIndicator, AppState, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import migrations from "../../drizzle/migrations";
@@ -9,9 +10,11 @@ import { FloatingCall } from "@/components/FloatingCall";
 import { getDb } from "@/db";
 import { refreshEntitlement } from "@/lib/entitlements/freeTier";
 import { configureRevenueCat } from "@/lib/entitlements/revenuecat";
+import { posthogLogger } from "@/lib/posthogLogger";
 import { watchAccountChanges } from "@/services/accountRealtime";
 import { syncCallerIdInBackground } from "@/services/callerId";
 import { initSettings } from "@/services/settings";
+import { posthog } from "@/config/posthog";
 import { colors, spacing } from "@/theme";
 
 /**
@@ -23,12 +26,31 @@ import { colors, spacing } from "@/theme";
 export default function RootLayout() {
   const { success, error } = useMigrations(getDb(), migrations);
   const [ready, setReady] = useState(false);
+  const pathname = usePathname();
+  const previousPathname = useRef<string | undefined>(undefined);
+
+  // Expo Router requires manual screen tracking. Do not include route params,
+  // which can contain lead and other user-entered data.
+  useEffect(() => {
+    if (previousPathname.current !== pathname) {
+      posthog?.screen(pathname, {
+        previous_screen: previousPathname.current ?? null,
+      });
+      previousPathname.current = pathname;
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!error) return;
+    posthogLogger.error("database migration failed", { stage: "migration" });
+  }, [error]);
 
   useEffect(() => {
     if (!success) return;
     // Load stored settings once the tables exist, so phone parsing uses the
     // configured region from the very first screen.
     initSettings();
+    posthogLogger.info("database initialized", { initialization_source: "bundled_migrations" });
     setReady(true);
   }, [success]);
 
@@ -48,6 +70,7 @@ export default function RootLayout() {
     const stopWatching = watchAccountChanges();
     const sub = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
+      posthogLogger.info("app returned to foreground", { refresh_scope: "account_and_caller_id" });
       void refreshEntitlement();
       void syncCallerIdInBackground();
     });
@@ -78,7 +101,13 @@ export default function RootLayout() {
     );
   }
 
-  return <AppNavigator />;
+  return posthog ? (
+    <PostHogProvider client={posthog}>
+      <AppNavigator />
+    </PostHogProvider>
+  ) : (
+    <AppNavigator />
+  );
 }
 
 /** The app's screens, once the database is open. */

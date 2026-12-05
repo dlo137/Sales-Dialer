@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { posthog } from "@/config/posthog";
 
 /**
  * The Supabase client, used to call Edge Functions as the signed-in user.
@@ -61,22 +62,35 @@ export function getSupabase(): SupabaseClient {
 }
 
 let signingIn: Promise<string> | null = null;
+let identifiedUserId: string | null = null;
+
+/** Identify a new or restored Supabase session once, using its stable auth UUID. */
+function identifySession(userId: string): void {
+  if (identifiedUserId === userId) return;
+  posthog?.identify(userId);
+  identifiedUserId = userId;
+}
 
 /**
  * The signed-in user's id, signing in anonymously the first time.
  *
  * Every Edge Function call after this carries the user's token, which is how
  * the server knows whose caller ID a call should show. Concurrent callers
- * share one sign-in rather than creating two users.
+ * share one sign-in rather than creating two users. The same stable UUID also
+ * identifies PostHog once, so subsequent events and captured errors inherit it.
  */
 export async function ensureSession(): Promise<string> {
   const supabase = getSupabase();
   const { data } = await supabase.auth.getSession();
-  if (data.session?.user.id) return data.session.user.id;
+  if (data.session?.user.id) {
+    identifySession(data.session.user.id);
+    return data.session.user.id;
+  }
 
   signingIn ??= (async () => {
     const { data: signedIn, error } = await supabase.auth.signInAnonymously();
     if (error || !signedIn.user) throw new Error(error?.message ?? "Could not sign in.");
+    identifySession(signedIn.user.id);
     return signedIn.user.id;
   })().finally(() => {
     signingIn = null;
@@ -86,6 +100,7 @@ export async function ensureSession(): Promise<string> {
 
 /** Forget the session, after the account is deleted. The next call signs in afresh. */
 export async function signOut(): Promise<void> {
-  if (!client) return;
-  await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+  if (client) await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+  posthog?.reset();
+  identifiedUserId = null;
 }

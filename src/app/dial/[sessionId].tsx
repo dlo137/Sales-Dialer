@@ -25,6 +25,7 @@ import { ListProgress } from "@/components/dialer/ListProgress";
 import { hud } from "@/components/dialer/surfaces";
 import { Pill } from "@/components/Pill";
 import { UpNextList } from "@/components/dialer/UpNextList";
+import { posthog } from "@/config/posthog";
 import { FollowUpModal } from "@/components/FollowUpModal";
 import { callSeconds, deriveCallStatus, statusPill } from "@/lib/dialing/callStatus";
 import { OUTCOME_LIST, TEMPERATURES, type Outcome, type Temperature } from "@/lib/dialing/outcomes";
@@ -305,6 +306,12 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
         return;
       }
 
+      posthog?.capture("call_started", {
+        dialing_mode: mode,
+        line,
+        is_redial: Boolean(liveAttempt),
+        provider: callProvider.inApp ? "in_app" : "phone",
+      });
       setCallPhase("live");
 
       haptic(Haptics.ImpactFeedbackStyle.Heavy);
@@ -313,7 +320,7 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
       setElapsed(0);
       refresh();
     },
-    [lead, sessionId, refresh, haptic, liveAttempt, stopForCallLimit],
+    [lead, sessionId, refresh, haptic, liveAttempt, stopForCallLimit, mode, callProvider.inApp],
   );
 
   /* ------------------------------------------------------- disposition --- */
@@ -371,6 +378,12 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
         followUpAt: extra?.followUpAt,
         followUpNote: extra?.followUpNote,
       });
+      posthog?.capture("call_disposition_recorded", {
+        outcome,
+        duration_seconds: elapsed,
+        follow_up_scheduled: Boolean(extra?.followUpAt),
+        dialing_mode: mode,
+      });
       haptic(Haptics.ImpactFeedbackStyle.Light);
 
       /**
@@ -388,7 +401,7 @@ Stage: ${failure.stage}${failure.code !== undefined ? ` · code ${failure.code}`
       // and no countdown to a call that would only be refused.
       if (!checkCallAllowed().allowed) stopForCallLimit();
     },
-    [liveAttempt, note, elapsed, advance, haptic, stayOnLead, stopForCallLimit],
+    [liveAttempt, note, elapsed, advance, haptic, stayOnLead, stopForCallLimit, mode],
   );
 
   /**

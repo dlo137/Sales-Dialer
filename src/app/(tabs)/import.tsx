@@ -11,6 +11,7 @@ import { FilterSheet } from "@/components/import/FilterSheet";
 import { ReviewSheet, type Problem } from "@/components/import/ReviewSheet";
 import { DUPLICATE_OPTIONS, DuplicatesSheet, SaveToSheet } from "@/components/import/SettingsSheets";
 import { Body, Button, EmptyState } from "@/components/ui";
+import { posthog } from "@/config/posthog";
 import { analyzeRows, summarize } from "@/lib/imports/analyze";
 import { isTeamNoteColumn } from "@/lib/imports/coworkers";
 import { cachedProfile, describeFilter, filterRowIndexes, type RowFilter } from "@/lib/imports/filter";
@@ -299,6 +300,15 @@ export default function ImportScreen() {
           showPaywall("list_limit");
           return;
         }
+
+        posthog?.capture("lead_import_completed", {
+          source_type: source.kind === "image" ? "image" : extensionOf(source.filename) === ".csv" ? "csv" : "xlsx",
+          destination: targetListId ? "existing_list" : "new_list",
+          duplicate_strategy: strategy,
+          imported_count: result.imported,
+          updated_count: result.updated,
+          skipped_count: result.skipped,
+        });
 
         const parts = [`${fmt(result.imported)} imported`];
         if (result.updated) parts.push(`${fmt(result.updated)} updated`);

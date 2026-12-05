@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { CallButton } from "@/components/dialpad/CallButton";
 import { FadeIn } from "@/components/FadeIn";
+import { posthog } from "@/config/posthog";
 import { DialKey } from "@/components/dialpad/DialKey";
 import { DIAL_KEYS } from "@/components/dialpad/keys";
 import { NUMBER_ROW_HEIGHT, NumberDisplay, PROMPT_HEIGHT } from "@/components/dialpad/NumberDisplay";
@@ -153,6 +154,10 @@ export function QuickDial({
       else Alert.alert("Cannot call", result.message);
       return;
     }
+
+    posthog?.capture("quick_dial_started", {
+      presentation: isCompact ? "compact" : "full_screen",
+    });
 
     // The call may already have ended before dialNumber returned.
     if (ended) return;
